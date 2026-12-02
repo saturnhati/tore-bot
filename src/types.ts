@@ -45,6 +45,7 @@ export interface Intent {
   items: IntentItem[];
   query: string;
   note: string;
+  location: Location | null;
 }
 
 export interface Note {

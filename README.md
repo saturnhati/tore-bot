@@ -92,7 +92,7 @@ Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completi
 
 | Comando | Descrizione | Esempio |
 |---|---|---|
-| `/lista` | Cosa c'è in casa, con avvisi di scadenza e pulsanti rapidi | `/lista` |
+| `/lista [zona]` | Cosa c'è in casa (o solo in frigo/freezer/dispensa), con avvisi di scadenza e pulsanti rapidi | `/lista frigo` |
 | `/scadenze` | Cosa sta per scadere nei prossimi 3 giorni | `/scadenze` |
 | `/suggerisci [filtri]` | Idee ricette | `/suggerisci veloce e fresco` |
 | `/digest` | Invia ora il report scadenze con una ricetta | `/digest` |

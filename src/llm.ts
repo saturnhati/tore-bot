@@ -12,6 +12,7 @@ import {
 import type {
   Intent,
   IntentName,
+  Location,
   ReceiptFollowup,
   ReceiptItem,
   ReceiptParseResult,
@@ -132,6 +133,10 @@ function extractJson(text: string): unknown {
   return JSON.parse(candidate.slice(start, end + 1));
 }
 
+function asLocation(value: unknown): Location | null {
+  return value === "frigo" || value === "freezer" || value === "dispensa" ? value : null;
+}
+
 export async function parseIntent(text: string): Promise<Intent> {
   const today = new Date();
   const todayISO = today.toISOString().slice(0, 10);
@@ -151,7 +156,7 @@ export async function parseIntent(text: string): Promise<Intent> {
   try {
     parsed = extractJson(raw);
   } catch {
-    return { intent: "chat", items: [], query: text, note: "" };
+    return { intent: "chat", items: [], query: text, note: "", location: null };
   }
 
   const obj = parsed as Record<string, unknown>;
@@ -168,8 +173,9 @@ export async function parseIntent(text: string): Promise<Intent> {
     : [];
   const query = typeof obj.query === "string" ? obj.query : text;
   const note = typeof obj.note === "string" ? obj.note : "";
+  const location = asLocation(obj.location);
 
-  return { intent, items, query, note };
+  return { intent, items, query, note, location };
 }
 
 export async function suggestRecipes(

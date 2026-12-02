@@ -44,6 +44,7 @@ Schema della risposta:
     }
   ],
   "query": "<il testo originale dell'operatore, utile per 'list' e 'suggest'>",
+  "location": "<'frigo' | 'freezer' | 'dispensa' | null: per l'intent 'list', la zona richiesta; altrimenti null>",
   "note": "<solo per intent 'note': il testo conciso dell'informazione da ricordare. Altrimenti stringa vuota>"
 }
 
@@ -51,6 +52,7 @@ Regole:
 - Per "open", imposta "shelf_days_after_open" con una stima ragionevole se conosci la durata tipica dell'alimento dopo l'apertura (es. pesto 3-5 giorni, latte 3 giorni, salsa di pomodoro 3-4 giorni), altrimenti null.
 - Per "open", calcola "opened_days_ago" in base a QUANDO l'operatore dice di aver aperto, usando la DATA DI OGGI qui sotto: "ora"/"adesso"/"appena"/"stamattina" -> 0, "ieri" -> 1, "l'altro ieri" -> 2, "3 giorni fa" -> 3, "una settimana fa" -> 7, oppure un giorno specifico (es. "lunedì") calcolato rispetto a oggi. Se non viene specificato alcun tempo, "opened_days_ago" -> 0.
 - Per "add", stima la "location" in base al tipo di alimento se non specificata (es. latte -> frigo, surgelati -> freezer), altrimenti "dispensa".
+- Per "list", imposta "location" se l'operatore chiede una zona specifica: "cosa ho in frigo" -> "frigo", "nel freezer"/"nel congelatore" -> "freezer", "in dispensa"/"in credenza" -> "dispensa". Se chiede tutta la casa, "location": null.
 - Se il messaggio contiene più alimenti, mettili tutti nell'array "items".
 - Usa "note" per preferenze/avversioni/allergie/informazioni PERMANENTI; metti in "note" il contenuto essenziale da ricordare e lascia "items" vuoto.
 - Usa "chat" per chiacchiere, domande e osservazioni TRANSITORIE sullo stato attuale (es. "l'avocado è ancora duro"); non è un'informazione da ricordare.

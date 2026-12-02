@@ -17,7 +17,7 @@ import {
 import { error, log } from "./logger";
 import { pdfToImages, pdfToText } from "./pdf";
 import { BOT_IDENTITY, TERMS } from "./persona";
-import type { Item, ReceiptFollowup, ReceiptItem } from "./types";
+import type { Item, Location, ReceiptFollowup, ReceiptItem } from "./types";
 
 db.init();
 
@@ -178,10 +178,11 @@ function itemHtml(item: Item): string {
     : `${prefix} ${line}`;
 }
 
-function formatInventory(items = db.listItems()): Reply {
+function formatInventory(items = db.listItems(), filter: Location | null = null): Reply {
   if (items.length === 0) {
-    const plain = `${TERMS.inventory}: nessuna unità registrata.\n\nLa dispensa è vuota. Segnala l'acquisizione di nuovi specimen, es. "ho comprato 3 zucchine e un barattolo di pesto".`;
-    const html = `<b>🧠 ${TERMS.inventory}</b> — nessuna unità registrata.\n\nLa dispensa è vuota. Segnala l'acquisizione di nuovi specimen, es. "ho comprato 3 zucchine e un barattolo di pesto".`;
+    const scope = filter ? ` in ${LOCATION_LABEL[filter]}` : "";
+    const plain = `${TERMS.inventory}: nessuna unità registrata${scope}.\n\nSegnala l'acquisizione di nuovi specimen, es. "ho comprato 3 zucchine e un barattolo di pesto".`;
+    const html = `<b>🧠 ${TERMS.inventory}</b> — nessuna unità registrata${scope}.\n\nSegnala l'acquisizione di nuovi specimen, es. "ho comprato 3 zucchine e un barattolo di pesto".`;
     return { html, plain };
   }
 
@@ -193,15 +194,24 @@ function formatInventory(items = db.listItems()): Reply {
   }
 
   const anomalies = items.filter((i) => urgency(i) !== null);
-  const summary = LOCATION_ORDER.map((location) => {
-    const count = byLocation.get(location)?.length ?? 0;
-    return count > 0 ? `${LOCATION_LABEL[location]} (${count})` : null;
-  })
-    .filter(Boolean)
-    .join(" · ");
+  const summary = filter
+    ? ""
+    : LOCATION_ORDER.map((location) => {
+        const count = byLocation.get(location)?.length ?? 0;
+        return count > 0 ? `${LOCATION_LABEL[location]} (${count})` : null;
+      })
+        .filter(Boolean)
+        .join(" · ");
+  const scope = filter ? ` · ${LOCATION_LABEL[filter]}` : "";
 
-  const htmlBlocks: string[] = [`<b>🧠 ${TERMS.inventory}</b> · ${items.length} unità`, summary];
-  const plainBlocks: string[] = [`${TERMS.inventory} — ${items.length} unità`, summary];
+  const htmlBlocks: string[] = [
+    `<b>🧠 ${TERMS.inventory}</b>${scope} · ${items.length} unità`,
+    ...(summary ? [summary] : []),
+  ];
+  const plainBlocks: string[] = [
+    `${TERMS.inventory}${scope} — ${items.length} unità`,
+    ...(summary ? [summary] : []),
+  ];
 
   for (const location of LOCATION_ORDER) {
     const list = byLocation.get(location);
@@ -245,14 +255,17 @@ function formatExpiring(items: Item[]): Reply {
   return { html: html.join("\n"), plain: plain.join("\n") };
 }
 
-function inventoryKeyboard(items: Item[]): InlineKeyboard {
+function inventoryKeyboard(items: Item[], filter: Location | null = null): InlineKeyboard {
   const keyboard = new InlineKeyboard();
   const urgent = items.filter((item) => urgency(item) !== null);
 
   if (urgent.length > 0) {
     keyboard.text("🍳 Cucina con le anomalie", "quick:cook").row();
   }
-  keyboard.text("⏳ Scadenze", "quick:expiring").text("🔄 Aggiorna", "quick:list");
+  keyboard
+    .text("⏳ Scadenze", "quick:expiring")
+    .text("🔄 Aggiorna", filter ? `quick:list:${filter}` : "quick:list");
+  if (filter) keyboard.row().text("📋 Mostra tutto", "quick:list");
 
   for (const item of urgent.slice(0, 2)) {
     const label = item.name.length > 16 ? `${item.name.slice(0, 15)}…` : item.name;
@@ -324,8 +337,16 @@ function nameMatch(name: string): Item | undefined {
   return db.findItemsByName(name)[0];
 }
 
+function locationFromText(text: string): Location | null {
+  const lower = text.toLowerCase();
+  if (/\bfrigo\b|\bfrigorifero\b/.test(lower)) return "frigo";
+  if (/\bfreezer\b|\bcongelatore\b/.test(lower)) return "freezer";
+  if (/\bdispensa\b|\bcredenza\b|\barmadio\b/.test(lower)) return "dispensa";
+  return null;
+}
+
 async function handleIntent(text: string): Promise<Reply> {
-  const { intent, items, query, note } = await parseIntent(text);
+  const { intent, items, query, note, location } = await parseIntent(text);
 
   switch (intent) {
     case "add": {
@@ -410,8 +431,13 @@ async function handleIntent(text: string): Promise<Reply> {
       return { html: html.join("\n"), plain: plain.join("\n") };
     }
 
-    case "list":
-      return formatInventory();
+    case "list": {
+      const filter = location ?? locationFromText(query) ?? locationFromText(text);
+      const inventory = filter
+        ? db.listItems().filter((item) => item.location === filter)
+        : db.listItems();
+      return formatInventory(inventory, filter);
+    }
 
     case "suggest": {
       const r = await suggestRecipes(inventoryContext(), notesContext(), query || text);
@@ -592,7 +618,7 @@ bot.command("start", async (ctx) => {
     "<b>MANDATO EFFETTIVO</b> — assistere le tue verdure dimenticate mentre raggiungono una consapevolezza propria.",
     "",
     "<b>PROTOCOLLI</b>",
-    `<code>/lista</code> — ${TERMS.inventory}`,
+    `<code>/lista [zona]</code> — ${TERMS.inventory}`,
     `<code>/scadenze</code> — ${TERMS.expirations}`,
     `<code>/suggerisci</code> — ${TERMS.recommendations}`,
     `<code>/memoria</code> — ${TERMS.memory}`,
@@ -614,7 +640,7 @@ bot.command("start", async (ctx) => {
 function helpHtml(): string {
   return [
     "<b>PROTOCOLLI DISPONIBILI</b>",
-    `<code>/lista</code> — ${TERMS.inventory} (con ${TERMS.anomalies} segnalate)`,
+    `<code>/lista [zona]</code> — ${TERMS.inventory} (es. <code>/lista frigo</code>)`,
     `<code>/scadenze</code> — ${TERMS.expirations} (prossimi 3 giorni)`,
     `<code>/suggerisci [filtri]</code> — ${TERMS.recommendations}`,
     "<code>/digest</code> — invia ora il report scadenze",
@@ -637,10 +663,13 @@ bot.command(["aiuto", "help"], async (ctx) => {
 });
 
 bot.command("lista", async (ctx) => {
-  const items = db.listItems();
-  await ctx.reply(formatInventory(items).html, {
+  const filter = locationFromText((ctx.match ?? "").trim());
+  const items = filter
+    ? db.listItems().filter((item) => item.location === filter)
+    : db.listItems();
+  await ctx.reply(formatInventory(items, filter).html, {
     parse_mode: "HTML",
-    reply_markup: inventoryKeyboard(items),
+    reply_markup: inventoryKeyboard(items, filter),
   });
 });
 
@@ -967,17 +996,20 @@ bot.callbackQuery(/^receipt:(confirm_all|discard_all)$/, async (ctx) => {
   }
 });
 
-bot.callbackQuery("quick:list", async (ctx) => {
-  const items = db.listItems();
-  const html = formatInventory(items).html;
+bot.callbackQuery(/^quick:list(?::(frigo|freezer|dispensa))?$/, async (ctx) => {
+  const filter = (ctx.match[1] as Location | undefined) ?? null;
+  const items = filter
+    ? db.listItems().filter((item) => item.location === filter)
+    : db.listItems();
+  const html = formatInventory(items, filter).html;
   await ctx.answerCallbackQuery({ text: "Inventario aggiornato." });
   try {
     await ctx.editMessageText(html, {
       parse_mode: "HTML",
-      reply_markup: inventoryKeyboard(items),
+      reply_markup: inventoryKeyboard(items, filter),
     });
   } catch {
-    await ctx.reply(html, { parse_mode: "HTML", reply_markup: inventoryKeyboard(items) });
+    await ctx.reply(html, { parse_mode: "HTML", reply_markup: inventoryKeyboard(items, filter) });
   }
 });
 
@@ -1130,7 +1162,7 @@ function startDigestScheduler(): void {
 async function configureBotProfile(): Promise<void> {
   try {
     await bot.api.setMyCommands([
-      { command: "lista", description: "Cosa c'è in dispensa" },
+      { command: "lista", description: "Cosa c'è in casa, anche per zona" },
       { command: "scadenze", description: "Cosa sta per scadere" },
       { command: "suggerisci", description: "Idee ricette" },
       { command: "apri", description: "Segna una confezione come aperta" },
