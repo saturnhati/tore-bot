@@ -132,6 +132,16 @@ export function countItems(): number {
   return row.n;
 }
 
+export function countNotes(): number {
+  const row = db.prepare("SELECT COUNT(*) AS n FROM notes").get() as { n: number };
+  return row.n;
+}
+
+export function countEvents(): number {
+  const row = db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number };
+  return row.n;
+}
+
 export function addNote(content: string): Note {
   const info = db
     .prepare("INSERT INTO notes (content, created_at) VALUES (?, ?)")

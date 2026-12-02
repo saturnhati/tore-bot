@@ -23,6 +23,7 @@ I prompt con personalità e terminologia sono in `src/persona.ts`.
 - **Scontrini** — manda una foto, un'immagine o un **PDF** dello scontrino e il bot legge gli alimenti e li registra; per gli articoli poco chiari chiede conferma prima di salvarli.
 - **Aperture** — segna quando apri una confezione ("ho aperto il pesto") e il bot stima entro quanti giorni va consumata.
 - **Anti-spreco** — evidenzia gli alimenti aperti da più tempo o in scadenza (🔴 da finire subito, 🟠 scade a breve).
+- **Report mattutino** — alle 9:00 manda le scadenze del giorno con una ricetta pronta; `/digest` lo invia subito.
 - **Suggerimenti ricette** — "cosa cucino stasera? veloce e proteico": il bot legge l'inventario e propone ricette usando prima gli alimenti urgenti.
 - **Note e preferenze** — registra allergie, avversioni e informazioni permanenti ("il cavolfiore mi fa schifo", "sono allergico alle noci") e le rispetta quando suggerisce le ricette.
 - **Conversazione libera** — puoi parlargli normalmente: distingue da solo tra azioni sull'inventario, note da ricordare e chiacchiere.
@@ -75,6 +76,8 @@ npm run dev
 | `LLM_VISION_MODEL` | Modello vision per leggere gli scontrini (default `deepseek-v4.1-flash`) |
 | `PDFTOTEXT_BIN` | Binario `pdftotext` per i PDF digitali (default `pdftotext`) |
 | `PDFTOPPM_BIN` | Binario `pdftoppm` per convertire i PDF scansionati in immagini (default `pdftoppm`) |
+| `DIGEST_HOUR` | Ora locale del report mattutino, 0-23 (default `9`) |
+| `TIMEZONE` | Fuso orario del digest (default `Europe/Rome`) |
 | `DATA_DIR` | Cartella del database (default `./data`) |
 
 Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completions`, ad esempio `hy3`, `glm-5.2`, `kimi-k2.6`, `longcat-2.0`, `mimo-v2.5`.
@@ -85,8 +88,11 @@ Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completi
 
 | Comando | Descrizione | Esempio |
 |---|---|---|
-| `/lista` | Cosa c'è in casa, con avvisi di scadenza | `/lista` |
+| `/lista` | Cosa c'è in casa, con avvisi di scadenza e pulsanti rapidi | `/lista` |
+| `/scadenze` | Cosa sta per scadere nei prossimi 3 giorni | `/scadenze` |
 | `/suggerisci [filtri]` | Idee ricette | `/suggerisci veloce e fresco` |
+| `/digest` | Invia ora il report scadenze con una ricetta | `/digest` |
+| `/status` | Uptime, modello, conteggi, ultimo backup | `/status` |
 | `/memoria` | Storico eventi (ENTITY MEMORY) | `/memoria` |
 | `/nota <testo>` | Aggiungi una nota o preferenza permanente | `/nota il cavolfiore mi fa schifo` |
 | `/osservazioni` | Elenca le note salvate | `/osservazioni` |
@@ -112,6 +118,10 @@ Per i PDF servono `pdftotext` e `pdftoppm` (pacchetto `poppler-utils`):
 ```sh
 sudo apt install poppler-utils
 ```
+
+**Interfaccia** — il menu “/” di Telegram mostra i comandi con la descrizione. `/start` ha i pulsanti rapidi (Lista, Scadenze, Suggerisci, Aiuto) e `/lista` ha “Cucina con le anomalie”, “Scadenze”, “Aggiorna” e le azioni rapide sulle prime due unità urgenti (“✅ finito”, “📖 aperto”).
+
+**Report mattutino** — alle 9:00 (`Europe/Rome`) il bot manda un digest con le unità in scadenza nei prossimi 3 giorni e una ricetta pronta. Se non c'è nulla in scadenza non manda nulla; puoi forzarlo con `/digest`. Ora e fuso si cambiano con `DIGEST_HOUR` e `TIMEZONE`.
 
 ## Dati e privacy
 

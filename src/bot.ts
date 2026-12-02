@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { Bot, InlineKeyboard, type Context } from "grammy";
 import { config } from "./config";
 import * as db from "./database";
@@ -30,10 +32,11 @@ bot.use((ctx, next) => {
 
 const SEP = "━━━━━━━━━━━━━━━";
 const LOCATION_LABEL: Record<string, string> = {
-  frigo: "FRIGO",
-  freezer: "FREEZER",
-  dispensa: "DISPENSA",
+  frigo: "❄️ FRIGO",
+  freezer: "🧊 FREEZER",
+  dispensa: "🧺 DISPENSA",
 };
+const LOCATION_ORDER = ["frigo", "freezer", "dispensa"];
 const EVENT_LABEL: Record<string, string> = {
   bought: "ACQUISIZIONE",
   opened: "APERTURA",
@@ -83,49 +86,101 @@ function daysSince(iso: string): number {
   return Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
 }
 
-function urgency(item: Item): { emoji: string; note: string } | null {
-  let useBy: Date | null = null;
-  if (item.opened_at && item.shelf_days_after_open) {
-    useBy = new Date(new Date(item.opened_at).getTime() + item.shelf_days_after_open * 86_400_000);
-  } else if (item.expires_at) {
-    useBy = new Date(item.expires_at);
-  }
-  if (!useBy) return null;
+function formatUptime(seconds: number): string {
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor((seconds % 86_400) / 3_600);
+  const minutes = Math.floor((seconds % 3_600) / 60);
+  return [days ? `${days}g` : "", hours ? `${hours}h` : "", `${minutes}m`].filter(Boolean).join(" ");
+}
 
-  const daysLeft = (useBy.getTime() - Date.now()) / 86_400_000;
-  if (daysLeft < 0) return { emoji: "🔴", note: "scaduto" };
-  if (daysLeft <= 1) return { emoji: "🔴", note: "da finire subito" };
-  if (daysLeft <= 3) return { emoji: "🟠", note: "scade a breve" };
+function latestBackup(): string | null {
+  try {
+    const dir = path.join(process.cwd(), "backups");
+    const files = fs.readdirSync(dir).filter((file) => file.endsWith(".db"));
+    if (files.length === 0) return null;
+
+    let best: string | null = null;
+    let bestTime = 0;
+    for (const file of files) {
+      const time = fs.statSync(path.join(dir, file)).mtimeMs;
+      if (time > bestTime) {
+        bestTime = time;
+        best = file;
+      }
+    }
+    return best ? `${best} · ${formatDate(new Date(bestTime).toISOString())}` : null;
+  } catch {
+    return null;
+  }
+}
+
+function deadline(item: Item): Date | null {
+  if (item.opened_at && item.shelf_days_after_open) {
+    return new Date(new Date(item.opened_at).getTime() + item.shelf_days_after_open * 86_400_000);
+  }
+  if (item.expires_at) return new Date(item.expires_at);
   return null;
+}
+
+function daysLeft(item: Item): number | null {
+  const useBy = deadline(item);
+  return useBy ? (useBy.getTime() - Date.now()) / 86_400_000 : null;
+}
+
+function urgency(item: Item): { emoji: string; note: string } | null {
+  const left = daysLeft(item);
+  if (left === null) return null;
+  if (left < 0) return { emoji: "🔴", note: "scaduto" };
+  if (left <= 1) return { emoji: "🔴", note: "da finire subito" };
+  if (left <= 3) return { emoji: "🟠", note: "scade a breve" };
+  return null;
+}
+
+function expiryLine(item: Item): string {
+  const left = daysLeft(item);
+  if (left === null) return "";
+  if (left < 0) return "scaduto";
+  if (left <= 1) return "da finire subito";
+  return `scade tra ${Math.ceil(left)} gg`;
+}
+
+function expiringItems(maxDays = 3): Item[] {
+  return db
+    .listItems()
+    .map((item) => ({ item, days: daysLeft(item) }))
+    .filter((entry): entry is { item: Item; days: number } => entry.days !== null && entry.days <= maxDays)
+    .sort((a, b) => a.days - b.days)
+    .map((entry) => entry.item);
 }
 
 function itemPlain(item: Item): string {
   let line = item.name;
   if (item.quantity) line += ` · ${item.quantity}`;
-  const opened = item.opened_at
-    ? `aperto il ${formatDate(item.opened_at)} (${daysSince(item.opened_at)} gg fa)`
-    : null;
-  const u = urgency(item);
-  const parts = u ? [line, opened, `ANOMALIA: ${u.note}`] : [line, opened];
-  return `${u ? u.emoji : "🟢"} ${parts.filter(Boolean).join(" — ")}`;
+  const details: string[] = [];
+  if (item.opened_at) details.push(`aperto ${daysSince(item.opened_at)} gg fa`);
+  const left = expiryLine(item);
+  if (left) details.push(left);
+  const prefix = urgency(item)?.emoji ?? "🟢";
+  return details.length ? `${prefix} ${line}\n   ${details.join(" · ")}` : `${prefix} ${line}`;
 }
 
 function itemHtml(item: Item): string {
   let line = `<b>${esc(item.name)}</b>`;
   if (item.quantity) line += ` · ${esc(item.quantity)}`;
-  const opened = item.opened_at
-    ? `aperto il ${formatDate(item.opened_at)} (${daysSince(item.opened_at)} gg fa)`
-    : null;
-  const u = urgency(item);
-  const parts = u ? [line, opened, `<b>ANOMALIA</b>: ${esc(u.note)}`] : [line, opened];
-  return `${u ? u.emoji : "🟢"} ${parts.filter(Boolean).join(" — ")}`;
+  const details: string[] = [];
+  if (item.opened_at) details.push(`aperto ${daysSince(item.opened_at)} gg fa`);
+  const left = expiryLine(item);
+  if (left) details.push(left);
+  const prefix = urgency(item)?.emoji ?? "🟢";
+  return details.length
+    ? `${prefix} ${line}\n   <i>${esc(details.join(" · "))}</i>`
+    : `${prefix} ${line}`;
 }
 
-function formatInventory(): Reply {
-  const items = db.listItems();
+function formatInventory(items = db.listItems()): Reply {
   if (items.length === 0) {
     const plain = `${TERMS.inventory}: nessuna unità registrata.\n\nLa dispensa è vuota. Segnala l'acquisizione di nuovi specimen, es. "ho comprato 3 zucchine e un barattolo di pesto".`;
-    const html = `<b>${TERMS.inventory}</b> — nessuna unità registrata.\n\nLa dispensa è vuota. Segnala l'acquisizione di nuovi specimen, es. "ho comprato 3 zucchine e un barattolo di pesto".`;
+    const html = `<b>🧠 ${TERMS.inventory}</b> — nessuna unità registrata.\n\nLa dispensa è vuota. Segnala l'acquisizione di nuovi specimen, es. "ho comprato 3 zucchine e un barattolo di pesto".`;
     return { html, plain };
   }
 
@@ -137,22 +192,76 @@ function formatInventory(): Reply {
   }
 
   const anomalies = items.filter((i) => urgency(i) !== null);
+  const summary = LOCATION_ORDER.map((location) => {
+    const count = byLocation.get(location)?.length ?? 0;
+    return count > 0 ? `${LOCATION_LABEL[location]} (${count})` : null;
+  })
+    .filter(Boolean)
+    .join(" · ");
 
-  const htmlBlocks: string[] = [`<b>${TERMS.inventory}</b> — ${items.length} unità registrate`];
-  const plainBlocks: string[] = [`${TERMS.inventory} — ${items.length} unità registrate`];
+  const htmlBlocks: string[] = [`<b>🧠 ${TERMS.inventory}</b> · ${items.length} unità`, summary];
+  const plainBlocks: string[] = [`${TERMS.inventory} — ${items.length} unità`, summary];
 
-  for (const [location, list] of byLocation) {
+  for (const location of LOCATION_ORDER) {
+    const list = byLocation.get(location);
+    if (!list || list.length === 0) continue;
     const label = LOCATION_LABEL[location] ?? location.toUpperCase();
-    htmlBlocks.push(`\n<b>▸ ${label}</b>\n${list.map(itemHtml).join("\n")}`);
-    plainBlocks.push(`\n▸ ${label}\n${list.map(itemPlain).join("\n")}`);
+    htmlBlocks.push(`\n<b>${label} (${list.length})</b>\n${list.map(itemHtml).join("\n")}`);
+    plainBlocks.push(`\n${label} (${list.length})\n${list.map(itemPlain).join("\n")}`);
   }
 
   if (anomalies.length > 0) {
-    htmlBlocks.push(`\n${SEP}\n⚠️ <b>${TERMS.anomalies}</b> rilevate: ${anomalies.length}. Smaltimento prioritario consigliato.`);
-    plainBlocks.push(`\n${SEP}\n⚠️ ${TERMS.anomalies} rilevate: ${anomalies.length}. Smaltimento prioritario consigliato.`);
+    htmlBlocks.push(
+      `\n${SEP}\n⚠️ <b>${TERMS.anomalies}</b>: ${anomalies.length} · /scadenze per la lista urgente`,
+    );
+    plainBlocks.push(`\n${SEP}\n⚠️ ${TERMS.anomalies}: ${anomalies.length} · /scadenze per la lista urgente`);
   }
 
   return { html: htmlBlocks.join("\n"), plain: plainBlocks.join("\n") };
+}
+
+function formatExpiring(items: Item[]): Reply {
+  if (items.length === 0) {
+    return {
+      html: `<b>⏳ ${TERMS.expirations}</b>\n\nNessuna unità in scadenza nei prossimi 3 giorni. La dispensa è sotto controllo.`,
+      plain: `${TERMS.expirations}: nessuna unità in scadenza nei prossimi 3 giorni.`,
+    };
+  }
+
+  const html: string[] = [`<b>⏳ ${TERMS.expirations}</b> · ${items.length} unità`];
+  const plain: string[] = [`${TERMS.expirations} — ${items.length} unità`];
+
+  for (const item of items) {
+    const u = urgency(item);
+    const left = expiryLine(item);
+    html.push(
+      `${u?.emoji ?? "🟠"} <b>${esc(item.name)}</b>${item.quantity ? ` · ${esc(item.quantity)}` : ""} — <i>${esc(left)}</i>`,
+    );
+    plain.push(`${u?.emoji ?? "🟠"} ${item.name}${item.quantity ? ` · ${item.quantity}` : ""} — ${left}`);
+  }
+
+  html.push(`\n${SEP}\n<i>Usa /suggerisci per una ricetta con questi ingredienti.</i>`);
+  return { html: html.join("\n"), plain: plain.join("\n") };
+}
+
+function inventoryKeyboard(items: Item[]): InlineKeyboard {
+  const keyboard = new InlineKeyboard();
+  const urgent = items.filter((item) => urgency(item) !== null);
+
+  if (urgent.length > 0) {
+    keyboard.text("🍳 Cucina con le anomalie", "quick:cook").row();
+  }
+  keyboard.text("⏳ Scadenze", "quick:expiring").text("🔄 Aggiorna", "quick:list");
+
+  for (const item of urgent.slice(0, 2)) {
+    const label = item.name.length > 16 ? `${item.name.slice(0, 15)}…` : item.name;
+    keyboard
+      .row()
+      .text(`✅ ${label}`, `item:finish:${item.id}`)
+      .text(`📖 ${label}`, `item:open:${item.id}`);
+  }
+
+  return keyboard;
 }
 
 function inventoryContext(): string {
@@ -483,20 +592,30 @@ bot.command("start", async (ctx) => {
     "",
     "<b>PROTOCOLLI</b>",
     `<code>/lista</code> — ${TERMS.inventory}`,
+    `<code>/scadenze</code> — ${TERMS.expirations}`,
     `<code>/suggerisci</code> — ${TERMS.recommendations}`,
     `<code>/memoria</code> — ${TERMS.memory}`,
+    "<code>/status</code> — stato del sistema",
     "<code>/aiuto</code> — protocolli disponibili",
     "",
     'Parlami pure liberamente: "ho aperto il pesto", "cosa cucino? veloce e proteico".',
   ].join("\n");
-  await ctx.reply(html, { parse_mode: "HTML" });
+  const keyboard = new InlineKeyboard()
+    .text("📋 Lista", "quick:list")
+    .text("⏳ Scadenze", "quick:expiring")
+    .row()
+    .text("🍳 Suggerisci", "quick:cook")
+    .text("❓ Aiuto", "quick:help");
+  await ctx.reply(html, { parse_mode: "HTML", reply_markup: keyboard });
 });
 
-bot.command(["aiuto", "help"], async (ctx) => {
-  const html = [
+function helpHtml(): string {
+  return [
     "<b>PROTOCOLLI DISPONIBILI</b>",
     `<code>/lista</code> — ${TERMS.inventory} (con ${TERMS.anomalies} segnalate)`,
+    `<code>/scadenze</code> — ${TERMS.expirations} (prossimi 3 giorni)`,
     `<code>/suggerisci [filtri]</code> — ${TERMS.recommendations}`,
+    "<code>/digest</code> — invia ora il report scadenze",
     "<code>/apri &lt;nome&gt;</code> — registra l'apertura di una confezione",
     `<code>/finisci &lt;nome&gt;</code> — archivia in ${TERMS.consumptions}`,
     "<code>/elimina &lt;nome&gt;</code> — smaltimento specimen",
@@ -504,14 +623,56 @@ bot.command(["aiuto", "help"], async (ctx) => {
     `<code>/nota &lt;testo&gt;</code> — aggiungi una ${TERMS.observations} da ricordare`,
     `<code>/osservazioni</code> — elenca le ${TERMS.observations}`,
     "<code>/eliminanota &lt;id&gt;</code> — rimuovi una nota",
+    "<code>/status</code> — stato del bot e del database",
     "",
     "Oppure parlami in modo naturale (anche le preferenze: \"il cavolfiore mi fa schifo\").",
   ].join("\n");
-  await ctx.reply(html, { parse_mode: "HTML" });
+}
+
+bot.command(["aiuto", "help"], async (ctx) => {
+  await ctx.reply(helpHtml(), { parse_mode: "HTML" });
 });
 
 bot.command("lista", async (ctx) => {
-  await ctx.reply(formatInventory().html, { parse_mode: "HTML" });
+  const items = db.listItems();
+  await ctx.reply(formatInventory(items).html, {
+    parse_mode: "HTML",
+    reply_markup: inventoryKeyboard(items),
+  });
+});
+
+bot.command(["scadenze", "scadenza"], async (ctx) => {
+  const items = expiringItems(3);
+  await ctx.reply(formatExpiring(items).html, {
+    parse_mode: "HTML",
+    ...(items.length > 0
+      ? { reply_markup: new InlineKeyboard().text("🍳 Cucina con questi", "quick:cook") }
+      : {}),
+  });
+});
+
+bot.command("status", async (ctx) => {
+  const last = db.recentEvents(1)[0];
+  const sizeKb = fs.existsSync(config.dbPath)
+    ? Math.round(fs.statSync(config.dbPath).size / 1024)
+    : null;
+  const lines = [
+    "<b>SYSTEM STATUS</b>",
+    `<code>uptime</code> ${formatUptime(process.uptime())}`,
+    `<code>modello</code> ${esc(config.llmModel)} · vision ${esc(config.llmVisionModel)}`,
+    `<code>unità</code> ${db.countItems()} · <code>note</code> ${db.countNotes()} · <code>eventi</code> ${db.countEvents()}`,
+    `<code>database</code> ${sizeKb !== null ? `${sizeKb} KB` : "n/d"}`,
+    last
+      ? `<code>ultimo evento</code> ${esc(EVENT_LABEL[last.type] ?? last.type)} · ${esc(last.item_name)} · ${formatDate(last.created_at)}`
+      : "<code>ultimo evento</code> —",
+    `<code>ultimo backup</code> ${latestBackup() ?? "—"}`,
+    `<code>digest</code> ${config.digestHour}:00 (${esc(config.timezone)})`,
+  ];
+  await ctx.reply(lines.join("\n"), { parse_mode: "HTML" });
+});
+
+bot.command("digest", async (ctx) => {
+  await withTyping(ctx, () => sendDigest(true));
 });
 
 bot.command("memoria", async (ctx) => {
@@ -751,9 +912,199 @@ bot.callbackQuery(/^receipt:(confirm_all|discard_all)$/, async (ctx) => {
   }
 });
 
+bot.callbackQuery("quick:list", async (ctx) => {
+  const items = db.listItems();
+  const html = formatInventory(items).html;
+  await ctx.answerCallbackQuery({ text: "Inventario aggiornato." });
+  try {
+    await ctx.editMessageText(html, {
+      parse_mode: "HTML",
+      reply_markup: inventoryKeyboard(items),
+    });
+  } catch {
+    await ctx.reply(html, { parse_mode: "HTML", reply_markup: inventoryKeyboard(items) });
+  }
+});
+
+bot.callbackQuery("quick:expiring", async (ctx) => {
+  const items = expiringItems(3);
+  await ctx.answerCallbackQuery({
+    text: items.length > 0 ? `${items.length} unità in scadenza.` : "Nessuna scadenza vicina.",
+  });
+  await ctx.reply(formatExpiring(items).html, {
+    parse_mode: "HTML",
+    ...(items.length > 0
+      ? { reply_markup: new InlineKeyboard().text("🍳 Cucina con questi", "quick:cook") }
+      : {}),
+  });
+});
+
+bot.callbackQuery("quick:cook", async (ctx) => {
+  await ctx.answerCallbackQuery({ text: "Preparo una ricetta con le anomalie." });
+  try {
+    const result = await withTyping(ctx, () =>
+      suggestRecipes(
+        inventoryContext(),
+        notesContext(),
+        "usa prima gli alimenti in scadenza, ricetta veloce",
+      ),
+    );
+    await ctx.reply(renderRecipes(result).html, { parse_mode: "HTML" });
+  } catch (err) {
+    error("Ricetta rapida non riuscita:", err);
+    await ctx.reply("<b>ERRORE DI TRASMISSIONE.</b> Riprova tra poco.", { parse_mode: "HTML" });
+  }
+});
+
+bot.callbackQuery("quick:help", async (ctx) => {
+  await ctx.answerCallbackQuery();
+  await ctx.reply(helpHtml(), { parse_mode: "HTML" });
+});
+
+bot.callbackQuery(/^item:(finish|open):(\d+)$/, async (ctx) => {
+  const action = ctx.match[1];
+  const id = Number(ctx.match[2]);
+  const item = db.getItem(id);
+  if (!item) {
+    await ctx.answerCallbackQuery({ text: "Unità non trovata." });
+    return;
+  }
+
+  if (action === "finish") {
+    db.consumeItem(id);
+    await ctx.answerCallbackQuery({ text: `${item.name} archiviato.` });
+  } else {
+    db.openItem(id);
+    await ctx.answerCallbackQuery({ text: `${item.name} segnato come aperto.` });
+  }
+
+  const items = db.listItems();
+  await ctx
+    .editMessageText(formatInventory(items).html, {
+      parse_mode: "HTML",
+      reply_markup: inventoryKeyboard(items),
+    })
+    .catch(() => {});
+});
+
+function localDateTime(date: Date): { dateKey: string; hour: number } {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: config.timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const value = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+  const dateKey = `${value("year")}-${value("month")}-${value("day")}`;
+  const hour = Number(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: config.timezone,
+      hour: "2-digit",
+      hourCycle: "h23",
+    }).format(date),
+  );
+  return { dateKey, hour };
+}
+
+let lastDigestDate = "";
+
+async function sendDigest(force = false): Promise<void> {
+  try {
+    const items = expiringItems(3);
+    if (items.length === 0 && !force) {
+      log("Digest: nessuna scadenza, salto.");
+      return;
+    }
+
+    let recipeBlock = "";
+    if (items.length > 0) {
+      try {
+        const result = await suggestRecipes(
+          inventoryContext(),
+          notesContext(),
+          "usa prima gli alimenti in scadenza, ricetta veloce",
+        );
+        const recipe = result.recipes[0];
+        if (recipe) {
+          recipeBlock = [
+            "",
+            `<b>🍳 ${esc(recipe.name)}</b>`,
+            recipe.ingredients.map((ingredient) => `• ${esc(ingredient)}`).join("\n"),
+          ].join("\n");
+        }
+      } catch (err) {
+        error("Digest: ricetta non riuscita", err);
+      }
+    }
+
+    const html =
+      items.length > 0
+        ? [
+            "<b>☀️ REPORT MATTUTINO</b>",
+            `<i>${items.length} unità richiedono attenzione.</i>`,
+            "",
+            ...items.map((item) => {
+              const u = urgency(item);
+              return `${u?.emoji ?? "🟠"} <b>${esc(item.name)}</b>${item.quantity ? ` · ${esc(item.quantity)}` : ""} — <i>${esc(expiryLine(item))}</i>`;
+            }),
+            recipeBlock,
+          ].join("\n")
+        : [
+            "<b>☀️ REPORT MATTUTINO</b>",
+            "Nessuna unità in scadenza nei prossimi 3 giorni. La dispensa è sotto controllo.",
+          ].join("\n");
+
+    await bot.api.sendMessage(config.ownerUserId, html, { parse_mode: "HTML" });
+    log(`Digest inviato (${items.length} scadenze).`);
+  } catch (err) {
+    error("Invio del digest non riuscito", err);
+  }
+}
+
+function startDigestScheduler(): void {
+  setInterval(() => {
+    const now = new Date();
+    const { dateKey, hour } = localDateTime(now);
+    if (hour !== config.digestHour || lastDigestDate === dateKey) return;
+    lastDigestDate = dateKey;
+    void sendDigest();
+  }, 60_000);
+  log(`Digest giornaliero alle ${config.digestHour}:00 (${config.timezone})`);
+}
+
+async function configureBotProfile(): Promise<void> {
+  try {
+    await bot.api.setMyCommands([
+      { command: "lista", description: "Cosa c'è in dispensa" },
+      { command: "scadenze", description: "Cosa sta per scadere" },
+      { command: "suggerisci", description: "Idee ricette" },
+      { command: "apri", description: "Segna una confezione come aperta" },
+      { command: "finisci", description: "Archivia un alimento finito" },
+      { command: "elimina", description: "Smaltisci un alimento" },
+      { command: "memoria", description: "Ultimi eventi" },
+      { command: "nota", description: "Aggiungi una nota o preferenza" },
+      { command: "osservazioni", description: "Elenca le note salvate" },
+      { command: "digest", description: "Invia ora il report scadenze" },
+      { command: "status", description: "Stato del bot e del database" },
+      { command: "aiuto", description: "Tutti i comandi" },
+    ]);
+    await bot.api.setMyShortDescription(
+      "Unità semi-senziente di monitoraggio della dispensa: previene lo spreco con sarcasmo burocratico.",
+    );
+    await bot.api.setMyDescription(
+      "T.O.R.E. — The Obscure Refrigerator Entity. Registra acquisizioni, aperture e smaltimenti; legge scontrini da foto e PDF e suggerisce ricette per finire ciò che sta per scadere.",
+    );
+    log("Profilo Telegram aggiornato: comandi e descrizione.");
+  } catch (err) {
+    error("Aggiornamento del profilo Telegram non riuscito", err);
+  }
+}
+
 bot.catch((err) => {
   error("Errore del bot:", err.error);
 });
 
 log(`Avvio bot. Owner: ${config.ownerUserId}, modello: ${config.llmModel}`);
+void configureBotProfile();
+startDigestScheduler();
 bot.start();

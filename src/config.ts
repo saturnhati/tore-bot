@@ -16,6 +16,11 @@ function optional(name: string, fallback: string): string {
   return value && value.trim() !== "" ? value.trim() : fallback;
 }
 
+const digestHourRaw = Number(optional("DIGEST_HOUR", "9"));
+const digestHour = Number.isFinite(digestHourRaw)
+  ? Math.min(23, Math.max(0, Math.trunc(digestHourRaw)))
+  : 9;
+
 export const config = {
   botToken: required("BOT_TOKEN"),
   ownerUserId: Number(required("OWNER_USER_ID")),
@@ -25,6 +30,8 @@ export const config = {
   llmVisionModel: optional("LLM_VISION_MODEL", "deepseek-v4.1-flash"),
   pdftotextBin: optional("PDFTOTEXT_BIN", "pdftotext"),
   pdftoppmBin: optional("PDFTOPPM_BIN", "pdftoppm"),
+  digestHour,
+  timezone: optional("TIMEZONE", "Europe/Rome"),
   dataDir: optional("DATA_DIR", "./data"),
   dbPath: path.join(optional("DATA_DIR", "./data"), "dispensa.db"),
 };
