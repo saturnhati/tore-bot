@@ -20,9 +20,12 @@ I prompt con personalità e terminologia sono in `src/persona.ts`.
 ## Cosa fa
 
 - **Inventario** — tieni traccia di cosa hai in casa, diviso per frigo / freezer / dispensa.
+- **Scontrini** — manda una foto (o un'immagine) dello scontrino e il bot legge gli alimenti e li registra; per gli articoli poco chiari chiede conferma prima di salvarli.
 - **Aperture** — segna quando apri una confezione ("ho aperto il pesto") e il bot stima entro quanti giorni va consumata.
 - **Anti-spreco** — evidenzia gli alimenti aperti da più tempo o in scadenza (🔴 da finire subito, 🟠 scade a breve).
 - **Suggerimenti ricette** — "cosa cucino stasera? veloce e proteico": il bot legge l'inventario e propone ricette usando prima gli alimenti urgenti.
+- **Note e preferenze** — registra allergie, avversioni e informazioni permanenti ("il cavolfiore mi fa schifo", "sono allergico alle noci") e le rispetta quando suggerisce le ricette.
+- **Conversazione libera** — puoi parlargli normalmente: distingue da solo tra azioni sull'inventario, note da ricordare e chiacchiere.
 - **Solo tu** — il bot risponde esclusivamente al tuo Telegram user ID (`OWNER_USER_ID`).
 
 ## Come funziona
@@ -31,11 +34,12 @@ Il bot combina tre componenti:
 
 1. **[grammY](https://grammy.dev/)** per l'interfaccia Telegram (long-polling, niente IP pubblico).
 2. **SQLite** ([better-sqlite3](https://github.com/WiseLibs/better-sqlite3)) per i dati, salvati in locale.
-3. **Un LLM** per due compiti:
-   - *capire i messaggi in linguaggio naturale* e trasformarli in azioni strutturate (aggiungi / apri / finisci / elimina / lista / suggerisci);
-   - *generare le ricette* usando l'inventario corrente.
+3. **Un LLM** per tre compiti:
+   - *capire i messaggi in linguaggio naturale* e trasformarli in azioni strutturate (aggiungi / apri / finisci / elimina / lista / suggerisci / nota / chat);
+   - *generare le ricette* usando l'inventario corrente e le note;
+   - *leggere gli scontrini* dalle foto (modello vision) e registrare gli alimenti, chiedendo conferma su quelli incerti.
 
-Di default usa **OpenCode Go** (`https://opencode.ai/zen/go/v1`), ma qualunque endpoint OpenAI-compatibile va bene cambiando `LLM_BASE_URL` e `LLM_MODEL`.
+Di default usa **OpenCode Go** (`https://opencode.ai/zen/go/v1`), ma qualunque endpoint OpenAI-compatibile va bene cambiando `LLM_BASE_URL` e `LLM_MODEL` (per gli scontrini serve un modello multimodale in `LLM_VISION_MODEL`).
 
 ## Prerequisiti
 
@@ -68,6 +72,7 @@ npm run dev
 | `LLM_API_KEY` | Chiave API dell'LLM (es. OpenCode Go) |
 | `LLM_BASE_URL` | Endpoint OpenAI-compatibile (default OpenCode Go) |
 | `LLM_MODEL` | Modello da usare (default `deepseek-v4-flash`) |
+| `LLM_VISION_MODEL` | Modello vision per leggere gli scontrini (default `deepseek-v4-flash-vision-exp`) |
 | `DATA_DIR` | Cartella del database (default `./data`) |
 
 Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completions`, ad esempio `hy3`, `glm-5.2`, `kimi-k2.6`, `longcat-2.0`, `mimo-v2.5`.
@@ -81,6 +86,9 @@ Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completi
 | `/lista` | Cosa c'è in casa, con avvisi di scadenza | `/lista` |
 | `/suggerisci [filtri]` | Idee ricette | `/suggerisci veloce e fresco` |
 | `/memoria` | Storico eventi (ENTITY MEMORY) | `/memoria` |
+| `/nota <testo>` | Aggiungi una nota o preferenza permanente | `/nota il cavolfiore mi fa schifo` |
+| `/osservazioni` | Elenca le note salvate | `/osservazioni` |
+| `/eliminanota <id>` | Rimuovi una nota (l'id lo vedi con `/osservazioni`) | `/eliminanota 3` |
 | `/apri <nome>` | Segna una confezione come aperta | `/apri pesto` |
 | `/finisci <nome>` | Rimuovi un alimento finito | `/finisci latte` |
 | `/elimina <nome>` | Rimuovi un alimento | `/elimina pesto` |
@@ -93,6 +101,9 @@ Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completi
 - "ho finito il latte"
 - "cosa cucino stasera? veloce e proteico"
 - "cosa ho in casa?"
+- "sono allergico alle noci"  *(nota permanente, rispettata nelle ricette)*
+
+**Scontrino** (foto o documento immagine): invia la foto dello scontrino. Gli articoli letti con sicurezza vengono registrati subito; per quelli incerti il bot mostra una lista numerata e puoi confermare o correggere in linguaggio naturale (es. "conferma tutti", "scarta il 2", "il 1 è pesto non latte") oppure con i pulsanti.
 
 ## Dati e privacy
 
@@ -145,7 +156,7 @@ src/
   bot.ts        — logica del bot e comandi (grammY)
   config.ts     — lettura e validazione delle variabili d'ambiente
   database.ts   — SQLite: schema e funzioni di accesso
-  llm.ts        — chiamate LLM (interpretazione + ricette)
+  llm.ts        — chiamate LLM (interpretazione, ricette, scontrini)
   persona.ts    — identità, tono e terminologia di T.O.R.E.
   logger.ts     — log su console/journal
   types.ts      — tipi condivisi

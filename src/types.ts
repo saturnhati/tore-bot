@@ -52,3 +52,29 @@ export interface Note {
   content: string;
   created_at: string;
 }
+
+export interface ReceiptItem {
+  name: string;
+  quantity: string | null;
+  location: string | null;
+  confidence: "high" | "low";
+}
+
+export interface ReceiptParseResult {
+  items: ReceiptItem[];
+}
+
+export interface ReceiptCorrection {
+  index: number;
+  name: string;
+  quantity: string | null;
+  location: string | null;
+}
+
+export interface ReceiptFollowup {
+  action: "confirm_all" | "confirm_some" | "discard_all" | "cancel";
+  confirmed: number[];
+  discarded: number[];
+  corrections: ReceiptCorrection[];
+  comment: string;
+}

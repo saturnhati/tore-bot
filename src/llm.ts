@@ -1,11 +1,27 @@
 import { config } from "./config";
 import { log } from "./logger";
-import { CHAT_SYSTEM, INTENT_SYSTEM, RECIPE_SYSTEM } from "./persona";
-import type { Intent, IntentName } from "./types";
+import {
+  CHAT_SYSTEM,
+  INTENT_SYSTEM,
+  RECEIPT_FOLLOWUP_SYSTEM,
+  RECEIPT_SYSTEM,
+  RECIPE_SYSTEM,
+} from "./persona";
+import type {
+  Intent,
+  IntentName,
+  ReceiptFollowup,
+  ReceiptItem,
+  ReceiptParseResult,
+} from "./types";
+
+type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
 
 interface ChatMessage {
   role: "system" | "user" | "assistant";
-  content: string;
+  content: string | ContentPart[];
 }
 
 export interface Recipe {
@@ -24,7 +40,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function chat(messages: ChatMessage[]): Promise<string> {
+async function chat(messages: ChatMessage[], model: string = config.llmModel): Promise<string> {
   const maxAttempts = 3;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -37,7 +53,7 @@ async function chat(messages: ChatMessage[]): Promise<string> {
           Authorization: `Bearer ${config.llmApiKey}`,
         },
         body: JSON.stringify({
-          model: config.llmModel,
+          model,
           messages,
           temperature: 0.3,
         }),
@@ -175,4 +191,88 @@ export async function chatReply(
     content: `CURRENT SPECIMENS:\n${inventoryText || "(nessuno specimen registrato)"}\n\nOBSERVATIONS:\n${notesText || "(nessuna)"}\n\nMESSAGGIO OPERATORE:\n${message}`,
   });
   return chat(messages);
+}
+
+export async function parseReceipt(imageBase64: string, mimeType: string): Promise<ReceiptParseResult> {
+  const raw = await chat(
+    [
+      { role: "system", content: RECEIPT_SYSTEM },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Analizza questo scontrino ed estrai gli alimenti acquistati." },
+          { type: "image_url", image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+        ],
+      },
+    ],
+    config.llmVisionModel,
+  );
+
+  try {
+    const obj = extractJson(raw) as Record<string, unknown>;
+    const items = Array.isArray(obj.items)
+      ? (obj.items as Array<Record<string, unknown>>)
+          .map((it) => ({
+            name: typeof it.name === "string" ? it.name : "",
+            quantity: typeof it.quantity === "string" ? it.quantity : null,
+            location: typeof it.location === "string" ? it.location : null,
+            confidence: it.confidence === "low" ? ("low" as const) : ("high" as const),
+          }))
+          .filter((it) => it.name.trim() !== "")
+      : [];
+    return { items };
+  } catch {
+    return { items: [] };
+  }
+}
+
+export async function parseReceiptFollowup(
+  text: string,
+  pending: ReceiptItem[],
+): Promise<ReceiptFollowup> {
+  const list = pending
+    .map((p, i) => `${i + 1}. ${p.name}${p.quantity ? ` (${p.quantity})` : ""}${p.location ? ` [${p.location}]` : ""}`)
+    .join("\n");
+
+  const raw = await chat([
+    { role: "system", content: RECEIPT_FOLLOWUP_SYSTEM },
+    {
+      role: "user",
+      content: `ARTICOLI INCERTI:\n${list || "(nessuno)"}\n\nRISPOSTA OPERATORE:\n${text}`,
+    },
+  ]);
+
+  try {
+    const obj = extractJson(raw) as Record<string, unknown>;
+    const toIndices = (v: unknown): number[] =>
+      Array.isArray(v)
+        ? (v as unknown[]).filter((x): x is number => typeof x === "number" && Number.isInteger(x) && x > 0)
+        : [];
+    const corrections = Array.isArray(obj.corrections)
+      ? (obj.corrections as Array<Record<string, unknown>>).map((c) => ({
+          index: typeof c.index === "number" ? c.index : -1,
+          name: typeof c.name === "string" ? c.name : "",
+          quantity: typeof c.quantity === "string" ? c.quantity : null,
+          location: typeof c.location === "string" ? c.location : null,
+        }))
+      : [];
+
+    const action =
+      obj.action === "confirm_all" ||
+      obj.action === "confirm_some" ||
+      obj.action === "discard_all" ||
+      obj.action === "cancel"
+        ? obj.action
+        : "cancel";
+
+    return {
+      action,
+      confirmed: toIndices(obj.confirmed),
+      discarded: toIndices(obj.discarded),
+      corrections,
+      comment: typeof obj.comment === "string" ? obj.comment : "",
+    };
+  } catch {
+    return { action: "cancel", confirmed: [], discarded: [], corrections: [], comment: "" };
+  }
 }

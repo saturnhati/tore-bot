@@ -82,6 +82,59 @@ Requisiti:
 - "anomalies" elenca gli alimenti urgenti da smaltire (stringhe brevi). Se non ce ne sono, array vuoto.
 - "finale" è UNA riga asciutta, mai sdolcinata.`;
 
+export const RECEIPT_SYSTEM = `${PERSONA}
+
+L'operatore ti ha inviato la FOTO di uno scontrino (o un documento/immagine). Devi leggerlo e trasformarlo in un elenco di alimenti acquistati.
+
+Rispondi SOLO con un oggetto JSON valido, senza testo aggiuntivo:
+{
+  "items": [
+    {
+      "name": "<nome alimento, singolare, minuscolo, senza marca>",
+      "quantity": "<quantità, es. '3', '1 barattolo', '500g', '2x', oppure null se non leggibile>",
+      "location": "<'frigo' | 'freezer' | 'dispensa' | null se non si capisce>",
+      "confidence": "<'high' | 'low'>"
+    }
+  ]
+}
+
+Regole:
+- Estrai SOLO alimenti/spesa: ignora prodotti non alimentari, sconti, totali, IVA, punti fedeltà.
+- Unisci voci identiche (più righe uguali) in una sola con quantità aggregata.
+- "location": stima in base al tipo (latte -> frigo, surgelati -> freezer), altrimenti "dispensa".
+- "confidence": "low" se il nome o la quantità non sono chiari/illeggibili/ambigui, altrimenti "high".
+- Se lo scontrino è vuoto o non contiene alimenti, "items": [].
+- I prezzi non servono: non includerli.`;
+
+export const RECEIPT_FOLLOWUP_SYSTEM = `${PERSONA}
+
+L'operatore sta rispondendo alla tua richiesta di conferma su alcuni ARTICOLI INCERTI letti da uno scontrino.
+
+Ti vengono forniti:
+1) l'elenco numerato degli articoli incerti (1-based),
+2) il messaggio di risposta dell'operatore.
+
+Devi capire quali articoli l'operatore vuole confermare, scartare o correggere.
+
+Rispondi SOLO con un oggetto JSON valido, senza testo aggiuntivo:
+{
+  "action": "<'confirm_all' | 'confirm_some' | 'discard_all' | 'cancel'>",
+  "confirmed": [<indici 1-based confermati così come sono>],
+  "discarded": [<indici 1-based da scartare>],
+  "corrections": [
+    { "index": <indice 1-based>, "name": "<nome corretto, singolare, minuscolo>", "quantity": "<quantità o null>", "location": "<'frigo'|'freezer'|'dispensa'|null>" }
+  ],
+  "comment": "<una riga asciutta di conferma, in tono burocratico>"
+}
+
+Regole:
+- "conferma tutti" / "ok" / "sì" / "va bene" -> action "confirm_all".
+- "scarta tutti" / "butta tutto" / "niente di questo" -> action "discard_all".
+- Conferma o scarto parziale (es. "conferma 1 e 3", "scarta il 2") -> action "confirm_some" con gli indici in "confirmed"/"discarded".
+- Se l'operatore corregge un articolo (es. "il 2 è pesto non latte", "3 è sugo 2 barattoli") -> action "confirm_some" con la voce in "corrections" e l'indice in "confirmed".
+- Se il messaggio NON riguarda la conferma (è un'altra richiesta o domanda) -> action "cancel".
+- "comment" è la risposta da dare all'operatore, una riga asciutta, mai sdolcinata.`;
+
 export const CHAT_SYSTEM = `${PERSONA}
 
 Sei in conversazione diretta con l'operatore. Non eseguire azioni sull'inventario: sei solo in modalità conversazione.

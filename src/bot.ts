@@ -1,10 +1,17 @@
-import { Bot, type Context } from "grammy";
+import { Bot, InlineKeyboard, type Context } from "grammy";
 import { config } from "./config";
 import * as db from "./database";
-import { chatReply, parseIntent, suggestRecipes, type RecipeResult } from "./llm";
+import {
+  chatReply,
+  parseIntent,
+  parseReceipt,
+  parseReceiptFollowup,
+  suggestRecipes,
+  type RecipeResult,
+} from "./llm";
 import { error, log } from "./logger";
 import { BOT_IDENTITY, TERMS } from "./persona";
-import type { Item } from "./types";
+import type { Item, ReceiptFollowup, ReceiptItem } from "./types";
 
 db.init();
 
@@ -34,6 +41,7 @@ const EVENT_LABEL: Record<string, string> = {
 type Reply = { html: string; plain: string };
 type HistoryEntry = { role: "user" | "assistant"; content: string };
 const history: HistoryEntry[] = [];
+const pendingReceipts = new Map<number, ReceiptItem[]>();
 
 function remember(role: HistoryEntry["role"], content: string): void {
   history.push({ role, content });
@@ -316,6 +324,116 @@ async function handleIntent(text: string): Promise<Reply> {
   }
 }
 
+async function handleReceipt(ctx: Context, fileId: string, mimeType: string): Promise<void> {
+  const file = await ctx.api.getFile(fileId);
+  if (!file.file_path) {
+    await ctx.reply("Impossibile recuperare il file.", { parse_mode: "HTML" });
+    return;
+  }
+  const url = `https://api.telegram.org/file/bot${config.botToken}/${file.file_path}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    await ctx.reply("Impossibile scaricare il file.", { parse_mode: "HTML" });
+    return;
+  }
+  const b64 = Buffer.from(await res.arrayBuffer()).toString("base64");
+
+  const { items } = await parseReceipt(b64, mimeType);
+  if (items.length === 0) {
+    await ctx.reply(
+      "<b>NESSUN ALIMENTO RILEVATO.</b> Lo scontrino risulta illeggibile o privo di unità commestibili. Riprova con una foto più nitida.",
+      { parse_mode: "HTML" },
+    );
+    return;
+  }
+
+  const confident = items.filter((i) => i.confidence !== "low");
+  const uncertain = items.filter((i) => i.confidence === "low");
+
+  const html: string[] = [];
+
+  if (confident.length > 0) {
+    for (const it of confident) {
+      db.addItem({ name: it.name, quantity: it.quantity, location: it.location });
+    }
+    html.push(`<b>ACQUISIZIONE REGISTRATA</b> — ${confident.length} unità:`);
+    for (const it of confident) {
+      html.push(
+        `➕ <b>${esc(it.name)}</b>${it.quantity ? ` · ${esc(it.quantity)}` : ""} · ${esc(it.location ?? "dispensa")}`,
+      );
+    }
+  }
+
+  let keyboard: InlineKeyboard | undefined;
+  if (uncertain.length > 0) {
+    const chatId = ctx.chat?.id;
+    if (chatId !== undefined) pendingReceipts.set(chatId, uncertain);
+
+    html.push(`\n${SEP}\n⚠️ <b>ARTICOLI INCERTI DA VERIFICARE</b>`);
+    uncertain.forEach((it, i) => {
+      html.push(
+        `<b>${i + 1}.</b> ${esc(it.name)}${it.quantity ? ` · ${esc(it.quantity)}` : ""}${it.location ? ` · ${esc(it.location)}` : ""}`,
+      );
+    });
+    html.push(
+      `\nConferma o correggi: "conferma tutti", "scarta il 2", "il 1 è pesto non latte"...`,
+    );
+    keyboard = new InlineKeyboard()
+      .text("✅ Conferma tutti", "receipt:confirm_all")
+      .text("🗑️ Scarta tutti", "receipt:discard_all");
+  }
+
+  await ctx.reply(html.join("\n"), {
+    parse_mode: "HTML",
+    ...(keyboard ? { reply_markup: keyboard } : {}),
+  });
+}
+
+function applyReceiptFollowup(fu: ReceiptFollowup, pending: ReceiptItem[]): Reply {
+  const html: string[] = [];
+  const plain: string[] = [];
+
+  if (fu.action === "confirm_all") {
+    for (const it of pending) {
+      db.addItem({ name: it.name, quantity: it.quantity, location: it.location });
+    }
+    html.push(`<b>${pending.length} ARTICOLI CONFERMATI</b> e registrati in ${TERMS.inventory}.`);
+    plain.push(`${pending.length} ARTICOLI CONFERMATI e registrati.`);
+  } else if (fu.action === "discard_all") {
+    html.push("Articoli incerti <b>SCARTATI</b>. Le unità certe dello scontrino restano nell'archivio.");
+    plain.push("Articoli incerti scartati.");
+  } else {
+    html.push("<b>ACQUISIZIONE AGGIORNATA.</b>");
+    plain.push("ACQUISIZIONE AGGIORNATA.");
+    for (let i = 0; i < pending.length; i++) {
+      const idx = i + 1;
+      if (fu.discarded.includes(idx)) continue;
+      const correction = fu.corrections.find((c) => c.index === idx);
+      if (correction && correction.name) {
+        db.addItem({ name: correction.name, quantity: correction.quantity, location: correction.location });
+        html.push(
+          `➕ <b>${esc(correction.name)}</b>${correction.quantity ? ` · ${esc(correction.quantity)}` : ""} · ${esc(correction.location ?? "dispensa")}`,
+        );
+        plain.push(`➕ ${correction.name}`);
+      } else if (fu.confirmed.includes(idx)) {
+        const it = pending[i];
+        db.addItem({ name: it.name, quantity: it.quantity, location: it.location });
+        html.push(
+          `➕ <b>${esc(it.name)}</b>${it.quantity ? ` · ${esc(it.quantity)}` : ""} · ${esc(it.location ?? "dispensa")}`,
+        );
+        plain.push(`➕ ${it.name}`);
+      }
+    }
+  }
+
+  if (fu.comment) {
+    html.push(`\n<i>${esc(fu.comment)}</i>`);
+    plain.push(`\n${fu.comment}`);
+  }
+
+  return { html: html.join("\n"), plain: plain.join("\n") };
+}
+
 bot.command("start", async (ctx) => {
   const html = [
     "<b>INIZIALIZZAZIONE COMPLETA.</b>",
@@ -495,12 +613,89 @@ bot.on("message:text", async (ctx) => {
   try {
     const text = ctx.message.text;
     remember("user", text);
+
+    const chatId = ctx.chat?.id;
+    const pending = chatId !== undefined ? pendingReceipts.get(chatId) : undefined;
+    if (pending && pending.length > 0) {
+      const fu = await withTyping(ctx, () => parseReceiptFollowup(text, pending));
+      if (fu.action !== "cancel") {
+        pendingReceipts.delete(chatId!);
+        const reply = applyReceiptFollowup(fu, pending);
+        remember("assistant", reply.plain);
+        await ctx.reply(reply.html, { parse_mode: "HTML" });
+        return;
+      }
+    }
+
     const reply = await withTyping(ctx, () => handleIntent(text));
     remember("assistant", reply.plain);
     await ctx.reply(reply.html, { parse_mode: "HTML" });
   } catch (err) {
     error("Errore nella gestione del messaggio:", err);
     await ctx.reply("<b>ERRORE DI TRASMISSIONE.</b> Riprova.", { parse_mode: "HTML" });
+  }
+});
+
+bot.on("message:photo", async (ctx) => {
+  try {
+    const photo = ctx.message.photo;
+    const largest = photo[photo.length - 1];
+    await withTyping(ctx, () => handleReceipt(ctx, largest.file_id, "image/jpeg"));
+  } catch (err) {
+    error("Errore nella lettura dello scontrino:", err);
+    await ctx.reply("<b>ERRORE DI TRASMISSIONE.</b> Riprova.", { parse_mode: "HTML" });
+  }
+});
+
+bot.on("message:document", async (ctx) => {
+  try {
+    const doc = ctx.message.document;
+    const mime = doc.mime_type ?? "";
+    if (!mime.startsWith("image/")) {
+      await ctx.reply(
+        "Posso leggere solo immagini (JPEG, PNG, GIF, WebP), non questo tipo di file.",
+        { parse_mode: "HTML" },
+      );
+      return;
+    }
+    await withTyping(ctx, () => handleReceipt(ctx, doc.file_id, mime));
+  } catch (err) {
+    error("Errore nella lettura dello scontrino:", err);
+    await ctx.reply("<b>ERRORE DI TRASMISSIONE.</b> Riprova.", { parse_mode: "HTML" });
+  }
+});
+
+bot.callbackQuery(/^receipt:(confirm_all|discard_all)$/, async (ctx) => {
+  const chatId = ctx.chat?.id;
+  const pending = chatId !== undefined ? pendingReceipts.get(chatId) : undefined;
+  if (!pending || pending.length === 0) {
+    await ctx.answerCallbackQuery({ text: "Nessuna conferma in sospeso." });
+    return;
+  }
+
+  if (ctx.match[1] === "confirm_all") {
+    pendingReceipts.delete(chatId!);
+    for (const it of pending) {
+      db.addItem({ name: it.name, quantity: it.quantity, location: it.location });
+    }
+    const lines = pending
+      .map(
+        (it) =>
+          `➕ <b>${esc(it.name)}</b>${it.quantity ? ` · ${esc(it.quantity)}` : ""} · ${esc(it.location ?? "dispensa")}`,
+      )
+      .join("\n");
+    await ctx.answerCallbackQuery({ text: "Tutti gli articoli incerti confermati." });
+    await ctx.editMessageText(
+      `<b>ACQUISIZIONE CONFERMATA.</b> ${pending.length} unità registrate in ${TERMS.inventory}:\n\n${lines}`,
+      { parse_mode: "HTML" },
+    );
+  } else {
+    pendingReceipts.delete(chatId!);
+    await ctx.answerCallbackQuery({ text: "Articoli incerti scartati." });
+    await ctx.editMessageText(
+      "Articoli incerti <b>SCARTATI</b>. Le unità certe dello scontrino restano nell'archivio.",
+      { parse_mode: "HTML" },
+    );
   }
 });
 

@@ -22,6 +22,7 @@ export const config = {
   llmApiKey: required("LLM_API_KEY"),
   llmBaseUrl: optional("LLM_BASE_URL", "https://opencode.ai/zen/go/v1").replace(/\/+$/, ""),
   llmModel: optional("LLM_MODEL", "deepseek-v4-flash"),
+  llmVisionModel: optional("LLM_VISION_MODEL", "deepseek-v4-flash-vision-exp"),
   dataDir: optional("DATA_DIR", "./data"),
   dbPath: path.join(optional("DATA_DIR", "./data"), "dispensa.db"),
 };
