@@ -406,6 +406,7 @@ async function handleReceiptPdf(ctx: Context, fileId: string): Promise<void> {
   if (text.replace(/\s+/g, "").length >= 60) {
     const { items } = await parseReceiptText(text);
     if (items.length > 0) {
+      log(`PDF: ${items.length} alimenti riconosciuti dal testo.`);
       await applyReceiptItems(ctx, items);
       return;
     }
@@ -420,6 +421,7 @@ async function handleReceiptPdf(ctx: Context, fileId: string): Promise<void> {
   const { items } = await parseReceiptImages(
     pages.map((page) => ({ data: page.data.toString("base64"), mimeType: page.mimeType })),
   );
+  log(`PDF: ${pages.length} pagine lette come immagini, ${items.length} alimenti riconosciuti.`);
   await applyReceiptItems(ctx, items);
 }
 
