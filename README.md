@@ -1,208 +1,217 @@
 # T.O.R.E. — The Obscure Refrigerator Entity
 
-Bot Telegram **personale** per gestire dispensa e frigo. Registri cosa compri e cosa hai in casa, segni quando apri una confezione, e il bot ti aiuta a **evitare gli sprechi** ricordandoti cosa va consumato in fretta e suggerendoti cosa cucinare.
+A **personal** Telegram bot for managing your pantry and fridge. Log what you buy and what you have at home, mark when you open a package, and let the bot help you **avoid food waste** by reminding you what to eat first and suggesting what to cook.
 
-## Personalità
+🇬🇧 English · [Italiano](README.it.md)
 
-T.O.R.E. è un'unità governativa semi-senziente di monitoraggio della refrigerazione. Parla come un burocrate distopico con ironia secca, e usa una terminologia tecnica tutta sua:
+## Personality
 
-| Termine | Significato |
+T.O.R.E. is a semi-sentient government refrigeration-monitoring unit. It speaks like a dystopian bureaucrat with dry irony, and uses its own technical vocabulary:
+
+| Term | Meaning |
 |---|---|
-| `CURRENT SPECIMENS` | inventario |
-| `ANOMALIES` | alimenti urgenti / scaduti |
-| `EXPIRATION EVENTS` | scadenze / aperture |
-| `CONSUMPTION RECORDS` | consumi |
-| `ENTITY MEMORY` | storico eventi |
-| `RECOMMENDATIONS` | suggerimenti ricette |
+| `CURRENT SPECIMENS` | inventory |
+| `ANOMALIES` | urgent / expired food |
+| `EXPIRATION EVENTS` | expiries / openings |
+| `CONSUMPTION RECORDS` | consumed items |
+| `ENTITY MEMORY` | event history |
+| `RECOMMENDATIONS` | recipe suggestions |
 
-I prompt con personalità e terminologia sono in `src/persona.ts`.
+The personality and terminology prompts live in `src/persona.ts`.
 
-## Cosa fa
+## What it does
 
-- **Inventario** — tieni traccia di cosa hai in casa, diviso per frigo / freezer / dispensa.
-- **Scontrini** — manda una foto, un'immagine o un **PDF** dello scontrino e il bot legge gli alimenti e li registra; per gli articoli poco chiari chiede conferma prima di salvarli.
-- **Vocali** — manda un vocale e il bot lo trascrive; il testo viene trattato come un messaggio normale (acquisti, ricette, liste, conferme).
-- **Aperture** — segna quando apri una confezione ("ho aperto il pesto") e il bot stima entro quanti giorni va consumata.
-- **Anti-spreco** — evidenzia gli alimenti aperti da più tempo o in scadenza (🔴 da finire subito, 🟠 scade a breve).
-- **Report mattutino** — alle 9:00 manda le scadenze del giorno con una ricetta pronta; `/digest` lo invia subito.
-- **Suggerimenti ricette** — "cosa cucino stasera? veloce e proteico": il bot legge l'inventario e propone ricette usando prima gli alimenti urgenti.
-- **Note e preferenze** — registra allergie, avversioni e informazioni permanenti ("il cavolfiore mi fa schifo", "sono allergico alle noci") e le rispetta quando suggerisce le ricette.
-- **Conversazione libera** — puoi parlargli normalmente: distingue da solo tra azioni sull'inventario, note da ricordare e chiacchiere.
-- **Solo tu** — il bot risponde esclusivamente al tuo Telegram user ID (`OWNER_USER_ID`).
+- **Inventory** — keep track of what you have at home, split by fridge / freezer / pantry.
+- **Receipts** — send a photo, an image or a **PDF** of a receipt; the bot reads the food and records it, asking for confirmation on uncertain items.
+- **Voice notes** — send a voice note; the bot transcribes it and treats the text as a normal message (purchases, recipes, lists, confirmations).
+- **Openings** — mark when you open a package ("I opened the pesto") and the bot estimates how many days it will last.
+- **Anti-waste** — highlights food opened the longest or about to expire (🔴 eat now, 🟠 expiring soon).
+- **Morning report** — at 9:00 it sends the day's expiries with a ready recipe; `/digest` sends it immediately.
+- **Recipe suggestions** — "what can I cook tonight? quick and high-protein": the bot reads the inventory and suggests recipes that use urgent food first.
+- **Notes and preferences** — store allergies, dislikes and permanent information ("I hate cauliflower", "I'm allergic to nuts") and respect them in recipe suggestions.
+- **Free conversation** — talk to it naturally: it distinguishes inventory actions, notes to remember and small talk.
+- **Only you** — the bot replies exclusively to your Telegram user ID (`OWNER_USER_ID`).
 
-## Come funziona
+## How it works
 
-Il bot combina tre componenti:
+The bot combines three components:
 
-1. **[grammY](https://grammy.dev/)** per l'interfaccia Telegram (long-polling, niente IP pubblico).
-2. **SQLite** ([better-sqlite3](https://github.com/WiseLibs/better-sqlite3)) per i dati, salvati in locale.
-3. **Un LLM** per tre compiti:
-   - *capire i messaggi in linguaggio naturale* e trasformarli in azioni strutturate (aggiungi / apri / finisci / elimina / lista / suggerisci / nota / chat);
-   - *generare le ricette* usando l'inventario corrente e le note;
-   - *leggere gli scontrini* dalle foto e dai PDF (modello vision) e registrare gli alimenti, chiedendo conferma su quelli incerti.
+1. **[grammY](https://grammy.dev/)** for the Telegram interface (long polling, no public IP needed).
+2. **SQLite** ([better-sqlite3](https://github.com/WiseLibs/better-sqlite3)) for local data.
+3. **An LLM** for three jobs:
+   - *understanding natural-language messages* and turning them into structured actions (add / open / finish / remove / list / suggest / note / chat);
+   - *generating recipes* from the current inventory and notes;
+   - *reading receipts* from photos and PDFs (vision model) and recording the food, asking for confirmation on uncertain items.
 
-Di default usa **OpenCode Go** (`https://opencode.ai/zen/go/v1`), ma qualunque endpoint OpenAI-compatibile va bene cambiando `LLM_BASE_URL` e `LLM_MODEL` (per gli scontrini serve un modello multimodale in `LLM_VISION_MODEL`).
+By default it uses **OpenCode Go** (`https://opencode.ai/zen/go/v1`), but any OpenAI-compatible endpoint works by changing `LLM_BASE_URL` and `LLM_MODEL` (receipts need a multimodal model in `LLM_VISION_MODEL`).
 
-## Prerequisiti
+## Requirements
 
 - Node.js 18+
-- Un bot Telegram creato con [@BotFather](https://t.me/BotFather) (comando `/newbot`)
-- Il tuo Telegram user ID (chiedilo a [@userinfobot](https://t.me/userinfobot))
-- Una chiave API per l'LLM (es. OpenCode Go da https://opencode.ai/auth)
+- A Telegram bot created with [@BotFather](https://t.me/BotFather) (`/newbot`)
+- Your Telegram user ID (ask [@userinfobot](https://t.me/userinfobot))
+- An LLM API key (e.g. OpenCode Go from https://opencode.ai/auth)
 
 ## Setup
 
 ```bash
-# 1. Installa le dipendenze
+# 1. Install dependencies
 npm install
 
-# 2. Crea il file .env dal template
+# 2. Create the .env file from the template
 cp .env.example .env
 
-# 3. Compila i valori in .env (BOT_TOKEN, OWNER_USER_ID, LLM_API_KEY)
+# 3. Fill in the values in .env (BOT_TOKEN, OWNER_USER_ID, LLM_API_KEY)
 
-# 4. Avvia in sviluppo
+# 4. Start in development mode
 npm run dev
 ```
 
-## Configurazione (`.env`)
+## Configuration (`.env`)
 
-| Variabile | Descrizione |
+| Variable | Description |
 |---|---|
-| `BOT_TOKEN` | Token del bot Telegram (da @BotFather) |
-| `OWNER_USER_ID` | Il tuo Telegram user ID: **solo** questo utente può usare il bot |
-| `LLM_API_KEY` | Chiave API dell'LLM (es. OpenCode Go) |
-| `LLM_BASE_URL` | Endpoint OpenAI-compatibile (default OpenCode Go) |
-| `LLM_MODEL` | Modello da usare (default `deepseek-v4.1-flash`) |
-| `LLM_VISION_MODEL` | Modello vision per leggere gli scontrini (default `deepseek-v4.1-flash`) |
-| `TRANSCRIBE_MODEL` | Modello per trascrivere i vocali (default `mimo-v2.6-flash`) |
-| `TRANSCRIBE_LANGUAGE` | Lingua attesa nella trascrizione (default `it`) |
-| `OPUSDEC_BIN` | Binario per convertire OGG/Opus in WAV (default `opusdec`) |
-| `PDFTOTEXT_BIN` | Binario `pdftotext` per i PDF digitali (default `pdftotext`) |
-| `PDFTOPPM_BIN` | Binario `pdftoppm` per convertire i PDF scansionati in immagini (default `pdftoppm`) |
-| `DIGEST_HOUR` | Ora locale del report mattutino, 0-23 (default `9`) |
-| `TIMEZONE` | Fuso orario del digest (default `Europe/Rome`) |
-| `DATA_DIR` | Cartella del database (default `./data`) |
+| `BOT_TOKEN` | Telegram bot token (from @BotFather) |
+| `OWNER_USER_ID` | Your Telegram user ID: **only** this user can use the bot |
+| `LLM_API_KEY` | LLM API key (e.g. OpenCode Go) |
+| `LLM_BASE_URL` | OpenAI-compatible endpoint (default: OpenCode Go) |
+| `LLM_MODEL` | Text model (default `deepseek-v4.1-flash`) |
+| `LLM_VISION_MODEL` | Vision model for receipts (default `deepseek-v4.1-flash`) |
+| `TRANSCRIBE_MODEL` | Voice transcription model (default `mimo-v2.6-flash`) |
+| `TRANSCRIBE_LANGUAGE` | Expected transcription language (default `it`) |
+| `OPUSDEC_BIN` | Binary to convert OGG/Opus to WAV (default `opusdec`) |
+| `PDFTOTEXT_BIN` | `pdftotext` binary for digital PDFs (default `pdftotext`) |
+| `PDFTOPPM_BIN` | `pdftoppm` binary to turn scanned PDFs into images (default `pdftoppm`) |
+| `DIGEST_HOUR` | Local hour of the morning report, 0-23 (default `9`) |
+| `TIMEZONE` | Digest timezone (default `Europe/Rome`) |
+| `DATA_DIR` | Database directory (default `./data`) |
 
-Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completions`, ad esempio `hy3`, `glm-5.2`, `kimi-k2.6`, `longcat-2.0`, `mimo-v2.5`.
+With OpenCode Go you can switch between models compatible with `/chat/completions`, for example `hy3`, `glm-5.2`, `kimi-k2.6`, `longcat-2.0`, `mimo-v2.5`.
 
-## Uso
+## Usage
 
-**Comandi:**
+**Commands:**
 
-| Comando | Descrizione | Esempio |
+| Command | Description | Example |
 |---|---|---|
-| `/lista [zona]` | Cosa c'è in casa (o solo in frigo/freezer/dispensa), con avvisi di scadenza e pulsanti rapidi | `/lista frigo` |
-| `/scadenze` | Cosa sta per scadere nei prossimi 3 giorni | `/scadenze` |
-| `/suggerisci [filtri]` | Idee ricette | `/suggerisci veloce e fresco` |
-| `/digest` | Invia ora il report scadenze con una ricetta | `/digest` |
-| `/status` | Uptime, modello, conteggi, ultimo backup | `/status` |
-| `/memoria` | Storico eventi (ENTITY MEMORY) | `/memoria` |
-| `/nota <testo>` | Aggiungi una nota o preferenza permanente | `/nota il cavolfiore mi fa schifo` |
-| `/osservazioni` | Elenca le note salvate | `/osservazioni` |
-| `/eliminanota <id>` | Rimuovi una nota (l'id lo vedi con `/osservazioni`) | `/eliminanota 3` |
-| `/apri <nome>` | Segna una confezione come aperta | `/apri pesto` |
-| `/finisci <nome>` | Rimuovi un alimento finito | `/finisci latte` |
-| `/elimina <nome>` | Rimuovi un alimento | `/elimina pesto` |
-| `/aiuto` | Mostra la lista comandi | `/aiuto` |
+| `/lista [zone]` | What's at home (or only in the fridge/freezer/pantry), with expiry warnings and quick buttons | `/lista frigo` |
+| `/scadenze` | What's about to expire in the next 3 days | `/scadenze` |
+| `/suggerisci [filters]` | Recipe ideas | `/suggerisci veloce e fresco` |
+| `/digest` | Send the expiry report with a recipe now | `/digest` |
+| `/status` | Uptime, model, counts, last backup | `/status` |
+| `/memoria` | Event history (ENTITY MEMORY) | `/memoria` |
+| `/nota <text>` | Add a note or permanent preference | `/nota il cavolfiore mi fa schifo` |
+| `/osservazioni` | List saved notes | `/osservazioni` |
+| `/eliminanota <id>` | Remove a note (the id is shown by `/osservazioni`) | `/eliminanota 3` |
+| `/apri <name>` | Mark a package as opened | `/apri pesto` |
+| `/finisci <name>` | Remove a finished food item | `/finisci latte` |
+| `/elimina <name>` | Remove a food item | `/elimina pesto` |
+| `/aiuto` | Show the command list | `/aiuto` |
 
-**Linguaggio naturale** (l'LLM capisce e agisce):
+**Natural language** (the LLM understands and acts):
 
-- "ho comprato 3 zucchine e un barattolo di pesto"
-- "ho aperto il pesto"  *(il bot stima la durata dopo l'apertura)*
-- "ho finito il latte"
-- "cosa cucino stasera? veloce e proteico"
-- "cosa ho in casa?"
-- "sono allergico alle noci"  *(nota permanente, rispettata nelle ricette)*
+- "ho comprato 3 zucchine e un barattolo di pesto" — *I bought 3 courgettes and a jar of pesto*
+- "ho aperto il pesto" — *I opened the pesto* (the bot estimates its shelf life after opening)
+- "ho finito il latte" — *I finished the milk*
+- "cosa cucino stasera? veloce e proteico" — *what can I cook tonight? quick and high-protein*
+- "cosa ho in casa?" — *what do I have at home?*
+- "sono allergico alle noci" — *I'm allergic to nuts* (permanent note, respected in recipes)
 
-**Scontrino** (foto, immagine o PDF): invia lo scontrino come foto o come documento PDF. Per i PDF digitali il bot estrae il testo; per quelli scansionati converte le prime pagine in immagini e le legge con il modello vision. Gli articoli letti con sicurezza vengono registrati subito; per quelli incerti il bot mostra una lista numerata e puoi confermare o correggere in linguaggio naturale (es. "conferma tutti", "scarta il 2", "il 1 è pesto non latte") oppure con i pulsanti.
+**Receipt** (photo, image or PDF): send the receipt as a photo or a PDF document. For digital PDFs the bot extracts the text; for scanned PDFs it turns the first pages into images and reads them with the vision model. Items read with confidence are recorded immediately; for uncertain items the bot shows a numbered list and you can confirm or correct them in natural language (e.g. "conferma tutti", "scarta il 2", "il 1 è pesto non latte") or with the buttons.
 
-Per i PDF servono `pdftotext` e `pdftoppm` (pacchetto `poppler-utils`):
+PDFs require `pdftotext` and `pdftoppm` (package `poppler-utils`):
 
 ```sh
 sudo apt install poppler-utils
 ```
 
-**Vocale** — manda un vocale: il bot lo trascrive, mostra il testo e lo tratta come un messaggio normale. Puoi dettare acquisti, chiedere ricette o la lista, oppure rispondere a una conferma scontrino. Per i vocali serve `opusdec` (pacchetto `opus-tools`):
+**Voice notes** — send a voice note: the bot transcribes it, shows the text and treats it as a normal message. You can dictate purchases, ask for recipes or the list, or answer a receipt confirmation. Voice notes require `opusdec` (package `opus-tools`):
 
 ```sh
 sudo apt install opus-tools
 ```
 
-**Interfaccia** — il menu “/” di Telegram mostra i comandi con la descrizione. `/start` ha i pulsanti rapidi (Lista, Scadenze, Suggerisci, Aiuto) e `/lista` ha “Cucina con le anomalie”, “Scadenze”, “Aggiorna” e le azioni rapide sulle prime due unità urgenti (“✅ finito”, “📖 aperto”).
+**Interface** — the Telegram "/" menu shows the commands with descriptions. `/start` has quick buttons (List, Expiring, Suggest, Help) and `/lista` has "Cook the anomalies", "Expiring", "Refresh" and quick actions on the first two urgent items ("✅ finished", "📖 opened").
 
-**Report mattutino** — alle 9:00 (`Europe/Rome`) il bot manda un digest con le unità in scadenza nei prossimi 3 giorni e una ricetta pronta. Se non c'è nulla in scadenza non manda nulla; puoi forzarlo con `/digest`. Ora e fuso si cambiano con `DIGEST_HOUR` e `TIMEZONE`.
+**Morning report** — at 9:00 (`Europe/Rome`) the bot sends a digest with the items expiring in the next 3 days and a ready recipe. If nothing is expiring it sends nothing; you can force it with `/digest`. Change the hour and timezone with `DIGEST_HOUR` and `TIMEZONE`.
 
-## Dati e privacy
+## Data and privacy
 
-- I dati sono salvati **solo sul server**, in un database SQLite nella cartella `data/`.
-- `data/`, `backups/` e `.env` sono **esclusi da git** (vedi `.gitignore`): non finiscono mai nella repository.
-- Il backup è **locale** sul server (cartella `backups/`), mai pushato su GitHub.
+- Data is stored **only on the server**, in a SQLite database under `data/`.
+- `data/`, `backups/` and `.env` are **git-ignored** (see `.gitignore`): they never end up in the repository.
+- Backups are **local** on the server (`backups/`), never pushed to GitHub.
 
-## Deploy su VPS / Raspberry Pi
+## Deploy on a VPS / Raspberry Pi
 
 ```bash
-# Sul server
-git clone <url-della-repo> ~/tore-bot
+# On the server
+git clone <repo-url> ~/tore-bot
 cd ~/tore-bot
 npm ci
 npm run build
 
-# Crea .env con i tuoi valori reali (non committarli!)
+# Create .env with your real values (never commit it!)
 cp .env.example .env && nano .env
 
-# Crea le cartelle dati (richieste dal servizio systemd)
+# Create the data folders (required by the systemd unit)
 mkdir -p data backups
 
-# Installa come servizio systemd
+# Install as a systemd service
 sudo cp torebot.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now torebot
 sudo journalctl -u torebot -f
 ```
 
-Se il servizio non è nella home di `ubuntu`, adatta `WorkingDirectory` e `ReadWritePaths` nel file `.service`.
+If the service is not in the `ubuntu` home directory, adjust `WorkingDirectory` and `ReadWritePaths` in the `.service` file.
 
-**Aggiornare il bot** (dopo un push su GitHub):
+**Updating the bot** — `deploy.sh` assumes the server directory is a git clone:
 
 ```bash
 cd ~/tore-bot && ./deploy.sh
 ```
 
-**Backup automatico** (copia locale del database, ogni notte alle 3):
+If the server directory is **not** a git repository (like this project's current VPS), sync the sources with `rsync` from your machine instead, then rebuild and restart:
+
+```bash
+rsync -az --delete --exclude node_modules --exclude dist --exclude data --exclude backups --exclude .env --exclude .git ./ ubuntu@server:~/tore-bot/
+ssh ubuntu@server 'cd ~/tore-bot && npm ci && npm run build && sudo systemctl restart torebot'
+```
+
+**Automatic backup** (local database copy, every night at 3:15):
 
 ```bash
 crontab -e
-# aggiungi:
-0 3 * * * cd ~/tore-bot && ./backup.sh >> backups/backup.log 2>&1
+# add:
+15 3 * * * cd ~/tore-bot && ./backup.sh >> backups/backup.log 2>&1
 ```
 
-## Struttura del progetto
+## Project structure
 
 ```
 src/
-  bot.ts        — logica del bot e comandi (grammY)
-  config.ts     — lettura e validazione delle variabili d'ambiente
-  database.ts   — SQLite: schema e funzioni di accesso
-  llm.ts        — chiamate LLM (interpretazione, ricette, scontrini, vocali)
-  audio.ts      — conversione OGG/Opus in WAV per la trascrizione
-  pdf.ts        — estrazione testo e conversione in immagini dei PDF
-  persona.ts    — identità, tono e terminologia di T.O.R.E.
-  logger.ts     — log su console/journal
-  types.ts      — tipi condivisi
-backup.js       — backup del database (eseguito da backup.sh)
-deploy.sh       — aggiornamento sul server
-torebot.service — unit systemd
+  bot.ts        — bot logic and commands (grammY)
+  config.ts     — environment variable loading and validation
+  database.ts   — SQLite: schema and data access
+  llm.ts        — LLM calls (intent, recipes, receipts, voice)
+  audio.ts      — OGG/Opus to WAV conversion for transcription
+  pdf.ts        — text extraction and PDF-to-image conversion
+  persona.ts    — T.O.R.E. identity, tone and terminology
+  logger.ts     — console/journal logging
+  types.ts      — shared types
+backup.js       — database backup (run by backup.sh)
+deploy.sh       — server update (git clone)
+torebot.service — systemd unit
 ```
 
-## Personalizzazioni
+## Customization
 
-- **Personalità**: modifica `src/persona.ts` per cambiare tono, terminologia e prompt di T.O.R.E.
-- **Lingua**: i prompt sono in `src/persona.ts`; per cambiare lingua modifica `INTENT_SYSTEM` e `RECIPE_SYSTEM`.
-- **Altro provider LLM**: basta cambiare `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` (es. OpenAI, Anthropic-compatibile, Ollama locale).
-- **Più utenti autorizzati**: sostituisci il controllo su `OWNER_USER_ID` con una lista di ID.
+- **Personality**: edit `src/persona.ts` to change T.O.R.E.'s tone, terminology and prompts.
+- **Language**: the prompts live in `src/persona.ts`; to change language, edit `INTENT_SYSTEM` and `RECIPE_SYSTEM`.
+- **Another LLM provider**: just change `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY` (e.g. OpenAI, Anthropic-compatible, local Ollama).
+- **Multiple authorized users**: replace the `OWNER_USER_ID` check with a list of IDs.
 
-## Note
+## Notes
 
-- Il bot usa long-polling: non serve aprire porte o avere un IP pubblico.
-- `better-sqlite3` di solito ha binari precompilati; se la build nativa fallisce sul tuo server: `sudo apt install build-essential python3`.
+- The bot uses long polling: no open ports or public IP required.
+- `better-sqlite3` usually ships prebuilt binaries; if the native build fails on your server: `sudo apt install build-essential python3`.
