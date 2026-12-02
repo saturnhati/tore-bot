@@ -198,21 +198,7 @@ export async function chatReply(
   return chat(messages);
 }
 
-export async function parseReceipt(imageBase64: string, mimeType: string): Promise<ReceiptParseResult> {
-  const raw = await chat(
-    [
-      { role: "system", content: RECEIPT_SYSTEM },
-      {
-        role: "user",
-        content: [
-          { type: "text", text: "Analizza questo scontrino ed estrai gli alimenti acquistati." },
-          { type: "image_url", image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
-        ],
-      },
-    ],
-    config.llmVisionModel,
-  );
-
+function parseReceiptJson(raw: string): ReceiptParseResult {
   try {
     const obj = extractJson(raw) as Record<string, unknown>;
     const items = Array.isArray(obj.items)
@@ -229,6 +215,47 @@ export async function parseReceipt(imageBase64: string, mimeType: string): Promi
   } catch {
     return { items: [] };
   }
+}
+
+export async function parseReceiptImages(
+  images: { data: string; mimeType: string }[],
+): Promise<ReceiptParseResult> {
+  const parts: ContentPart[] = [
+    { type: "text", text: "Analizza questo scontrino ed estrai gli alimenti acquistati." },
+  ];
+  for (const image of images) {
+    parts.push({
+      type: "image_url",
+      image_url: { url: `data:${image.mimeType};base64,${image.data}` },
+    });
+  }
+
+  const raw = await chat(
+    [
+      { role: "system", content: RECEIPT_SYSTEM },
+      { role: "user", content: parts },
+    ],
+    config.llmVisionModel,
+  );
+  return parseReceiptJson(raw);
+}
+
+export async function parseReceipt(imageBase64: string, mimeType: string): Promise<ReceiptParseResult> {
+  return parseReceiptImages([{ data: imageBase64, mimeType }]);
+}
+
+export async function parseReceiptText(text: string): Promise<ReceiptParseResult> {
+  const raw = await chat(
+    [
+      { role: "system", content: RECEIPT_SYSTEM },
+      {
+        role: "user",
+        content: `Testo estratto da uno scontrino PDF:\n\n${text.slice(0, 30_000)}`,
+      },
+    ],
+    config.llmModel,
+  );
+  return parseReceiptJson(raw);
 }
 
 export async function parseReceiptFollowup(

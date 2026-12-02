@@ -20,7 +20,7 @@ I prompt con personalità e terminologia sono in `src/persona.ts`.
 ## Cosa fa
 
 - **Inventario** — tieni traccia di cosa hai in casa, diviso per frigo / freezer / dispensa.
-- **Scontrini** — manda una foto (o un'immagine) dello scontrino e il bot legge gli alimenti e li registra; per gli articoli poco chiari chiede conferma prima di salvarli.
+- **Scontrini** — manda una foto, un'immagine o un **PDF** dello scontrino e il bot legge gli alimenti e li registra; per gli articoli poco chiari chiede conferma prima di salvarli.
 - **Aperture** — segna quando apri una confezione ("ho aperto il pesto") e il bot stima entro quanti giorni va consumata.
 - **Anti-spreco** — evidenzia gli alimenti aperti da più tempo o in scadenza (🔴 da finire subito, 🟠 scade a breve).
 - **Suggerimenti ricette** — "cosa cucino stasera? veloce e proteico": il bot legge l'inventario e propone ricette usando prima gli alimenti urgenti.
@@ -37,7 +37,7 @@ Il bot combina tre componenti:
 3. **Un LLM** per tre compiti:
    - *capire i messaggi in linguaggio naturale* e trasformarli in azioni strutturate (aggiungi / apri / finisci / elimina / lista / suggerisci / nota / chat);
    - *generare le ricette* usando l'inventario corrente e le note;
-   - *leggere gli scontrini* dalle foto (modello vision) e registrare gli alimenti, chiedendo conferma su quelli incerti.
+   - *leggere gli scontrini* dalle foto e dai PDF (modello vision) e registrare gli alimenti, chiedendo conferma su quelli incerti.
 
 Di default usa **OpenCode Go** (`https://opencode.ai/zen/go/v1`), ma qualunque endpoint OpenAI-compatibile va bene cambiando `LLM_BASE_URL` e `LLM_MODEL` (per gli scontrini serve un modello multimodale in `LLM_VISION_MODEL`).
 
@@ -73,6 +73,8 @@ npm run dev
 | `LLM_BASE_URL` | Endpoint OpenAI-compatibile (default OpenCode Go) |
 | `LLM_MODEL` | Modello da usare (default `deepseek-v4.1-flash`) |
 | `LLM_VISION_MODEL` | Modello vision per leggere gli scontrini (default `deepseek-v4.1-flash`) |
+| `PDFTOTEXT_BIN` | Binario `pdftotext` per i PDF digitali (default `pdftotext`) |
+| `PDFTOPPM_BIN` | Binario `pdftoppm` per convertire i PDF scansionati in immagini (default `pdftoppm`) |
 | `DATA_DIR` | Cartella del database (default `./data`) |
 
 Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completions`, ad esempio `hy3`, `glm-5.2`, `kimi-k2.6`, `longcat-2.0`, `mimo-v2.5`.
@@ -103,7 +105,13 @@ Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completi
 - "cosa ho in casa?"
 - "sono allergico alle noci"  *(nota permanente, rispettata nelle ricette)*
 
-**Scontrino** (foto o documento immagine): invia la foto dello scontrino. Gli articoli letti con sicurezza vengono registrati subito; per quelli incerti il bot mostra una lista numerata e puoi confermare o correggere in linguaggio naturale (es. "conferma tutti", "scarta il 2", "il 1 è pesto non latte") oppure con i pulsanti.
+**Scontrino** (foto, immagine o PDF): invia lo scontrino come foto o come documento PDF. Per i PDF digitali il bot estrae il testo; per quelli scansionati converte le prime pagine in immagini e le legge con il modello vision. Gli articoli letti con sicurezza vengono registrati subito; per quelli incerti il bot mostra una lista numerata e puoi confermare o correggere in linguaggio naturale (es. "conferma tutti", "scarta il 2", "il 1 è pesto non latte") oppure con i pulsanti.
+
+Per i PDF servono `pdftotext` e `pdftoppm` (pacchetto `poppler-utils`):
+
+```sh
+sudo apt install poppler-utils
+```
 
 ## Dati e privacy
 
@@ -157,6 +165,7 @@ src/
   config.ts     — lettura e validazione delle variabili d'ambiente
   database.ts   — SQLite: schema e funzioni di accesso
   llm.ts        — chiamate LLM (interpretazione, ricette, scontrini)
+  pdf.ts        — estrazione testo e conversione in immagini dei PDF
   persona.ts    — identità, tono e terminologia di T.O.R.E.
   logger.ts     — log su console/journal
   types.ts      — tipi condivisi

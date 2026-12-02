@@ -6,10 +6,13 @@ import {
   parseIntent,
   parseReceipt,
   parseReceiptFollowup,
+  parseReceiptImages,
+  parseReceiptText,
   suggestRecipes,
   type RecipeResult,
 } from "./llm";
 import { error, log } from "./logger";
+import { pdfToImages, pdfToText } from "./pdf";
 import { BOT_IDENTITY, TERMS } from "./persona";
 import type { Item, ReceiptFollowup, ReceiptItem } from "./types";
 
@@ -324,21 +327,16 @@ async function handleIntent(text: string): Promise<Reply> {
   }
 }
 
-async function handleReceipt(ctx: Context, fileId: string, mimeType: string): Promise<void> {
+async function downloadTelegramFile(ctx: Context, fileId: string): Promise<Buffer> {
   const file = await ctx.api.getFile(fileId);
-  if (!file.file_path) {
-    await ctx.reply("Impossibile recuperare il file.", { parse_mode: "HTML" });
-    return;
-  }
+  if (!file.file_path) throw new Error("Telegram non ha restituito file_path.");
   const url = `https://api.telegram.org/file/bot${config.botToken}/${file.file_path}`;
   const res = await fetch(url);
-  if (!res.ok) {
-    await ctx.reply("Impossibile scaricare il file.", { parse_mode: "HTML" });
-    return;
-  }
-  const b64 = Buffer.from(await res.arrayBuffer()).toString("base64");
+  if (!res.ok) throw new Error(`Download Telegram fallito (${res.status}).`);
+  return Buffer.from(await res.arrayBuffer());
+}
 
-  const { items } = await parseReceipt(b64, mimeType);
+async function applyReceiptItems(ctx: Context, items: ReceiptItem[]): Promise<void> {
   if (items.length === 0) {
     await ctx.reply(
       "<b>NESSUN ALIMENTO RILEVATO.</b> Lo scontrino risulta illeggibile o privo di unità commestibili. Riprova con una foto più nitida.",
@@ -387,6 +385,42 @@ async function handleReceipt(ctx: Context, fileId: string, mimeType: string): Pr
     parse_mode: "HTML",
     ...(keyboard ? { reply_markup: keyboard } : {}),
   });
+}
+
+async function handleReceipt(ctx: Context, fileId: string, mimeType: string): Promise<void> {
+  const buffer = await downloadTelegramFile(ctx, fileId);
+  const { items } = await parseReceipt(buffer.toString("base64"), mimeType);
+  await applyReceiptItems(ctx, items);
+}
+
+async function handleReceiptPdf(ctx: Context, fileId: string): Promise<void> {
+  const buffer = await downloadTelegramFile(ctx, fileId);
+
+  let text = "";
+  try {
+    text = await pdfToText(buffer);
+  } catch (err) {
+    log(`PDF: estrazione del testo non riuscita (${(err as Error).message})`);
+  }
+
+  if (text.replace(/\s+/g, "").length >= 60) {
+    const { items } = await parseReceiptText(text);
+    if (items.length > 0) {
+      await applyReceiptItems(ctx, items);
+      return;
+    }
+    log("PDF: testo letto ma nessun alimento riconosciuto, provo con le immagini.");
+  }
+
+  const pages = await pdfToImages(buffer, 2);
+  if (pages.length === 0) {
+    throw new Error("Il PDF non contiene pagine leggibili.");
+  }
+
+  const { items } = await parseReceiptImages(
+    pages.map((page) => ({ data: page.data.toString("base64"), mimeType: page.mimeType })),
+  );
+  await applyReceiptItems(ctx, items);
 }
 
 function applyReceiptFollowup(fu: ReceiptFollowup, pending: ReceiptItem[]): Reply {
@@ -648,20 +682,36 @@ bot.on("message:photo", async (ctx) => {
 });
 
 bot.on("message:document", async (ctx) => {
+  const doc = ctx.message.document;
+  const mime = doc.mime_type ?? "";
+  const name = (doc.file_name ?? "").toLowerCase();
+  const isPdf = mime === "application/pdf" || name.endsWith(".pdf");
+  const isImage = mime.startsWith("image/");
+
+  if (!isPdf && !isImage) {
+    await ctx.reply("Posso leggere immagini (JPEG, PNG, GIF, WebP) e PDF.", { parse_mode: "HTML" });
+    return;
+  }
+
+  if (doc.file_size && doc.file_size > 20 * 1024 * 1024) {
+    await ctx.reply("File troppo grande: il limite di download dei bot Telegram è 20 MB.", {
+      parse_mode: "HTML",
+    });
+    return;
+  }
+
   try {
-    const doc = ctx.message.document;
-    const mime = doc.mime_type ?? "";
-    if (!mime.startsWith("image/")) {
-      await ctx.reply(
-        "Posso leggere solo immagini (JPEG, PNG, GIF, WebP), non questo tipo di file.",
-        { parse_mode: "HTML" },
-      );
-      return;
-    }
-    await withTyping(ctx, () => handleReceipt(ctx, doc.file_id, mime));
+    await withTyping(ctx, () =>
+      isPdf ? handleReceiptPdf(ctx, doc.file_id) : handleReceipt(ctx, doc.file_id, mime),
+    );
   } catch (err) {
     error("Errore nella lettura dello scontrino:", err);
-    await ctx.reply("<b>ERRORE DI TRASMISSIONE.</b> Riprova.", { parse_mode: "HTML" });
+    await ctx.reply(
+      isPdf
+        ? "<b>PDF NON LEGGIBILE.</b> Potrebbe essere protetto da password o danneggiato. Prova a stamparlo come immagine."
+        : "<b>ERRORE DI TRASMISSIONE.</b> Riprova.",
+      { parse_mode: "HTML" },
+    );
   }
 });
 

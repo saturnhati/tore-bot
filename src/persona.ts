@@ -84,7 +84,7 @@ Requisiti:
 
 export const RECEIPT_SYSTEM = `${PERSONA}
 
-L'operatore ti ha inviato la FOTO di uno scontrino (o un documento/immagine). Devi leggerlo e trasformarlo in un elenco di alimenti acquistati.
+L'operatore ti ha inviato uno scontrino come foto, PDF o testo estratto da un PDF. Devi leggerlo e trasformarlo in un elenco di alimenti acquistati.
 
 Rispondi SOLO con un oggetto JSON valido, senza testo aggiuntivo:
 {

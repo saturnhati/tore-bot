@@ -23,6 +23,8 @@ export const config = {
   llmBaseUrl: optional("LLM_BASE_URL", "https://opencode.ai/zen/go/v1").replace(/\/+$/, ""),
   llmModel: optional("LLM_MODEL", "deepseek-v4.1-flash"),
   llmVisionModel: optional("LLM_VISION_MODEL", "deepseek-v4.1-flash"),
+  pdftotextBin: optional("PDFTOTEXT_BIN", "pdftotext"),
+  pdftoppmBin: optional("PDFTOPPM_BIN", "pdftoppm"),
   dataDir: optional("DATA_DIR", "./data"),
   dbPath: path.join(optional("DATA_DIR", "./data"), "dispensa.db"),
 };
