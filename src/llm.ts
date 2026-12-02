@@ -30,6 +30,7 @@ interface ChatMessage {
 interface ChatResponseMessage {
   content?: string | null;
   reasoning?: string | null;
+  reasoning_content?: string | null;
   reasoning_details?: { text?: string | null }[];
 }
 
@@ -57,6 +58,8 @@ function responseText(message: ChatResponseMessage | undefined, fallbackReasonin
   if (!fallbackReasoning) return "";
   const fromField = (message?.reasoning ?? "").trim();
   if (fromField) return fromField;
+  const fromContent = (message?.reasoning_content ?? "").trim();
+  if (fromContent) return fromContent;
   return (message?.reasoning_details ?? [])
     .map((detail) => detail.text ?? "")
     .join("")
