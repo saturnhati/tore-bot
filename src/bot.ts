@@ -11,6 +11,7 @@ import {
   parseReceiptImages,
   parseReceiptText,
   suggestRecipes,
+  transcribe,
   type RecipeResult,
 } from "./llm";
 import { error, log } from "./logger";
@@ -599,6 +600,7 @@ bot.command("start", async (ctx) => {
     "<code>/aiuto</code> — protocolli disponibili",
     "",
     'Parlami pure liberamente: "ho aperto il pesto", "cosa cucino? veloce e proteico".',
+    "Puoi anche mandare un <b>vocale</b>: lo trascrivo e lo tratto come un messaggio.",
   ].join("\n");
   const keyboard = new InlineKeyboard()
     .text("📋 Lista", "quick:list")
@@ -626,6 +628,7 @@ function helpHtml(): string {
     "<code>/status</code> — stato del bot e del database",
     "",
     "Oppure parlami in modo naturale (anche le preferenze: \"il cavolfiore mi fa schifo\").",
+    "Puoi anche mandare un vocale: lo trascrivo e lo tratto come un messaggio.",
   ].join("\n");
 }
 
@@ -806,30 +809,75 @@ bot.command("elimina", async (ctx) => {
   await ctx.reply(`🗑️ <b>${esc(match.name)}</b> smaltito dai ${TERMS.inventory}.`, { parse_mode: "HTML" });
 });
 
+async function handleUserText(ctx: Context, text: string): Promise<void> {
+  remember("user", text);
+
+  const chatId = ctx.chat?.id;
+  const pending = chatId !== undefined ? pendingReceipts.get(chatId) : undefined;
+  if (pending && pending.length > 0) {
+    const fu = await withTyping(ctx, () => parseReceiptFollowup(text, pending));
+    if (fu.action !== "cancel") {
+      pendingReceipts.delete(chatId!);
+      const reply = applyReceiptFollowup(fu, pending);
+      remember("assistant", reply.plain);
+      await ctx.reply(reply.html, { parse_mode: "HTML" });
+      return;
+    }
+  }
+
+  const reply = await withTyping(ctx, () => handleIntent(text));
+  remember("assistant", reply.plain);
+  await ctx.reply(reply.html, { parse_mode: "HTML" });
+}
+
+async function handleVoice(ctx: Context, fileId: string, mimeType: string): Promise<void> {
+  const buffer = await downloadTelegramFile(ctx, fileId);
+  const text = await withTyping(ctx, () => transcribe(buffer, mimeType));
+  if (!text) {
+    await ctx.reply("Non ho capito il vocale. Riprova o scrivi il messaggio.", { parse_mode: "HTML" });
+    return;
+  }
+
+  await ctx.reply(`🎙️ <i>${esc(text)}</i>`, { parse_mode: "HTML" });
+  await handleUserText(ctx, text);
+}
+
 bot.on("message:text", async (ctx) => {
   try {
-    const text = ctx.message.text;
-    remember("user", text);
-
-    const chatId = ctx.chat?.id;
-    const pending = chatId !== undefined ? pendingReceipts.get(chatId) : undefined;
-    if (pending && pending.length > 0) {
-      const fu = await withTyping(ctx, () => parseReceiptFollowup(text, pending));
-      if (fu.action !== "cancel") {
-        pendingReceipts.delete(chatId!);
-        const reply = applyReceiptFollowup(fu, pending);
-        remember("assistant", reply.plain);
-        await ctx.reply(reply.html, { parse_mode: "HTML" });
-        return;
-      }
-    }
-
-    const reply = await withTyping(ctx, () => handleIntent(text));
-    remember("assistant", reply.plain);
-    await ctx.reply(reply.html, { parse_mode: "HTML" });
+    await handleUserText(ctx, ctx.message.text);
   } catch (err) {
     error("Errore nella gestione del messaggio:", err);
     await ctx.reply("<b>ERRORE DI TRASMISSIONE.</b> Riprova.", { parse_mode: "HTML" });
+  }
+});
+
+bot.on("message:voice", async (ctx) => {
+  try {
+    const voice = ctx.message.voice;
+    await handleVoice(ctx, voice.file_id, voice.mime_type ?? "audio/ogg");
+  } catch (err) {
+    error("Trascrizione del vocale non riuscita", err);
+    await ctx.reply("<b>VOCALE NON TRASCRIVIBILE.</b> Riprova o scrivi il messaggio.", {
+      parse_mode: "HTML",
+    });
+  }
+});
+
+bot.on("message:audio", async (ctx) => {
+  try {
+    const audio = ctx.message.audio;
+    if (audio.file_size && audio.file_size > 20 * 1024 * 1024) {
+      await ctx.reply("File troppo grande: il limite di download dei bot Telegram è 20 MB.", {
+        parse_mode: "HTML",
+      });
+      return;
+    }
+    await handleVoice(ctx, audio.file_id, audio.mime_type ?? "audio/mpeg");
+  } catch (err) {
+    error("Trascrizione dell'audio non riuscita", err);
+    await ctx.reply("<b>AUDIO NON TRASCRIVIBILE.</b> Riprova o scrivi il messaggio.", {
+      parse_mode: "HTML",
+    });
   }
 });
 
@@ -850,9 +898,10 @@ bot.on("message:document", async (ctx) => {
   const name = (doc.file_name ?? "").toLowerCase();
   const isPdf = mime === "application/pdf" || name.endsWith(".pdf");
   const isImage = mime.startsWith("image/");
+  const isAudio = mime.startsWith("audio/");
 
-  if (!isPdf && !isImage) {
-    await ctx.reply("Posso leggere immagini (JPEG, PNG, GIF, WebP) e PDF.", { parse_mode: "HTML" });
+  if (!isPdf && !isImage && !isAudio) {
+    await ctx.reply("Posso leggere immagini, PDF e vocali/audio.", { parse_mode: "HTML" });
     return;
   }
 
@@ -865,14 +914,20 @@ bot.on("message:document", async (ctx) => {
 
   try {
     await withTyping(ctx, () =>
-      isPdf ? handleReceiptPdf(ctx, doc.file_id) : handleReceipt(ctx, doc.file_id, mime),
+      isPdf
+        ? handleReceiptPdf(ctx, doc.file_id)
+        : isAudio
+          ? handleVoice(ctx, doc.file_id, mime)
+          : handleReceipt(ctx, doc.file_id, mime),
     );
   } catch (err) {
-    error("Errore nella lettura dello scontrino:", err);
+    error("Errore nella lettura del documento:", err);
     await ctx.reply(
       isPdf
         ? "<b>PDF NON LEGGIBILE.</b> Potrebbe essere protetto da password o danneggiato. Prova a stamparlo come immagine."
-        : "<b>ERRORE DI TRASMISSIONE.</b> Riprova.",
+        : isAudio
+          ? "<b>AUDIO NON TRASCRIVIBILE.</b> Riprova o scrivi il messaggio."
+          : "<b>ERRORE DI TRASMISSIONE.</b> Riprova.",
       { parse_mode: "HTML" },
     );
   }

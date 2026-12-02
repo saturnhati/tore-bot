@@ -20,6 +20,7 @@ const digestHourRaw = Number(optional("DIGEST_HOUR", "9"));
 const digestHour = Number.isFinite(digestHourRaw)
   ? Math.min(23, Math.max(0, Math.trunc(digestHourRaw)))
   : 9;
+const transcribeModel = optional("TRANSCRIBE_MODEL", "mimo-v2.6-flash");
 
 export const config = {
   botToken: required("BOT_TOKEN"),
@@ -30,6 +31,10 @@ export const config = {
   llmVisionModel: optional("LLM_VISION_MODEL", "deepseek-v4.1-flash"),
   pdftotextBin: optional("PDFTOTEXT_BIN", "pdftotext"),
   pdftoppmBin: optional("PDFTOPPM_BIN", "pdftoppm"),
+  transcribeModel,
+  transcribeLanguage: optional("TRANSCRIBE_LANGUAGE", "it"),
+  opusdecBin: optional("OPUSDEC_BIN", "opusdec"),
+  transcribeEnabled: transcribeModel !== "",
   digestHour,
   timezone: optional("TIMEZONE", "Europe/Rome"),
   dataDir: optional("DATA_DIR", "./data"),

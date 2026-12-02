@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { oggToWav } from "./audio";
 import { config } from "./config";
 import { log } from "./logger";
 import {
@@ -18,11 +19,18 @@ import type {
 
 type ContentPart =
   | { type: "text"; text: string }
-  | { type: "image_url"; image_url: { url: string } };
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "input_audio"; input_audio: { data: string; format: string } };
 
 interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string | ContentPart[];
+}
+
+interface ChatResponseMessage {
+  content?: string | null;
+  reasoning?: string | null;
+  reasoning_details?: { text?: string | null }[];
 }
 
 export interface Recipe {
@@ -43,7 +51,24 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function chat(messages: ChatMessage[], model: string = config.llmModel): Promise<string> {
+function responseText(message: ChatResponseMessage | undefined, fallbackReasoning: boolean): string {
+  const content = (message?.content ?? "").trim();
+  if (content) return content;
+  if (!fallbackReasoning) return "";
+  const fromField = (message?.reasoning ?? "").trim();
+  if (fromField) return fromField;
+  return (message?.reasoning_details ?? [])
+    .map((detail) => detail.text ?? "")
+    .join("")
+    .trim();
+}
+
+async function chat(
+  messages: ChatMessage[],
+  model: string = config.llmModel,
+  fallbackReasoning = false,
+  temperature = 0.3,
+): Promise<string> {
   const maxAttempts = 3;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -59,7 +84,7 @@ async function chat(messages: ChatMessage[], model: string = config.llmModel): P
         body: JSON.stringify({
           model,
           messages,
-          temperature: 0.3,
+          temperature,
         }),
         signal: AbortSignal.timeout(90_000),
       });
@@ -73,12 +98,10 @@ async function chat(messages: ChatMessage[], model: string = config.llmModel): P
     }
 
     if (res.ok) {
-      const data = (await res.json()) as {
-        choices?: { message?: { content?: string } }[];
-      };
-      const content = data.choices?.[0]?.message?.content;
-      if (!content) throw new Error("Risposta LLM vuota.");
-      return content;
+      const data = (await res.json()) as { choices?: { message?: ChatResponseMessage }[] };
+      const text = responseText(data.choices?.[0]?.message, fallbackReasoning);
+      if (!text) throw new Error("Risposta LLM vuota.");
+      return text;
     }
 
     const body = await res.text();
@@ -196,6 +219,61 @@ export async function chatReply(
     content: `CURRENT SPECIMENS:\n${inventoryText || "(nessuno specimen registrato)"}\n\nOBSERVATIONS:\n${notesText || "(nessuna)"}\n\nMESSAGGIO OPERATORE:\n${message}`,
   });
   return chat(messages);
+}
+
+function audioFormat(mimeType: string): string {
+  const mime = mimeType.toLowerCase();
+  if (mime.includes("ogg") || mime.includes("opus")) return "ogg";
+  if (mime.includes("wav")) return "wav";
+  if (mime.includes("mpeg") || mime.includes("mp3")) return "mp3";
+  if (mime.includes("mp4") || mime.includes("m4a")) return "m4a";
+  if (mime.includes("flac")) return "flac";
+  if (mime.includes("webm")) return "webm";
+  return "wav";
+}
+
+function cleanTranscript(text: string): string {
+  return text
+    .replace(/<\/?think>/gi, "")
+    .replace(/^\s*(trascrizione|transcript)\s*:\s*/i, "")
+    .replace(/^["'“”]+|["'“”]+$/g, "")
+    .trim();
+}
+
+export async function transcribe(buffer: Buffer, mimeType: string): Promise<string> {
+  if (!config.transcribeEnabled) {
+    throw new Error("Trascrizione non configurata.");
+  }
+
+  const format = audioFormat(mimeType);
+  const converted = format === "ogg" ? await oggToWav(buffer) : buffer;
+  const audioFormatName = format === "ogg" ? "wav" : format;
+
+  const raw = await chat(
+    [
+      {
+        role: "system",
+        content: `Sei un trascrittore fedele. Trascrivi l'audio in ${config.transcribeLanguage}. Restituisci solo il testo trascritto, senza commenti, titoli o introduzioni. Se non capisci una parola, scrivi [incomprensibile].`,
+      },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Trascrivi questo audio." },
+          {
+            type: "input_audio",
+            input_audio: { data: converted.toString("base64"), format: audioFormatName },
+          },
+        ],
+      },
+    ],
+    config.transcribeModel,
+    true,
+    0,
+  );
+
+  const text = cleanTranscript(raw);
+  if (!text) throw new Error("Trascrizione vuota.");
+  return text;
 }
 
 function parseReceiptJson(raw: string): ReceiptParseResult {

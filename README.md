@@ -21,6 +21,7 @@ I prompt con personalità e terminologia sono in `src/persona.ts`.
 
 - **Inventario** — tieni traccia di cosa hai in casa, diviso per frigo / freezer / dispensa.
 - **Scontrini** — manda una foto, un'immagine o un **PDF** dello scontrino e il bot legge gli alimenti e li registra; per gli articoli poco chiari chiede conferma prima di salvarli.
+- **Vocali** — manda un vocale e il bot lo trascrive; il testo viene trattato come un messaggio normale (acquisti, ricette, liste, conferme).
 - **Aperture** — segna quando apri una confezione ("ho aperto il pesto") e il bot stima entro quanti giorni va consumata.
 - **Anti-spreco** — evidenzia gli alimenti aperti da più tempo o in scadenza (🔴 da finire subito, 🟠 scade a breve).
 - **Report mattutino** — alle 9:00 manda le scadenze del giorno con una ricetta pronta; `/digest` lo invia subito.
@@ -74,6 +75,9 @@ npm run dev
 | `LLM_BASE_URL` | Endpoint OpenAI-compatibile (default OpenCode Go) |
 | `LLM_MODEL` | Modello da usare (default `deepseek-v4.1-flash`) |
 | `LLM_VISION_MODEL` | Modello vision per leggere gli scontrini (default `deepseek-v4.1-flash`) |
+| `TRANSCRIBE_MODEL` | Modello per trascrivere i vocali (default `mimo-v2.6-flash`) |
+| `TRANSCRIBE_LANGUAGE` | Lingua attesa nella trascrizione (default `it`) |
+| `OPUSDEC_BIN` | Binario per convertire OGG/Opus in WAV (default `opusdec`) |
 | `PDFTOTEXT_BIN` | Binario `pdftotext` per i PDF digitali (default `pdftotext`) |
 | `PDFTOPPM_BIN` | Binario `pdftoppm` per convertire i PDF scansionati in immagini (default `pdftoppm`) |
 | `DIGEST_HOUR` | Ora locale del report mattutino, 0-23 (default `9`) |
@@ -117,6 +121,12 @@ Per i PDF servono `pdftotext` e `pdftoppm` (pacchetto `poppler-utils`):
 
 ```sh
 sudo apt install poppler-utils
+```
+
+**Vocale** — manda un vocale: il bot lo trascrive, mostra il testo e lo tratta come un messaggio normale. Puoi dettare acquisti, chiedere ricette o la lista, oppure rispondere a una conferma scontrino. Per i vocali serve `opusdec` (pacchetto `opus-tools`):
+
+```sh
+sudo apt install opus-tools
 ```
 
 **Interfaccia** — il menu “/” di Telegram mostra i comandi con la descrizione. `/start` ha i pulsanti rapidi (Lista, Scadenze, Suggerisci, Aiuto) e `/lista` ha “Cucina con le anomalie”, “Scadenze”, “Aggiorna” e le azioni rapide sulle prime due unità urgenti (“✅ finito”, “📖 aperto”).
@@ -174,7 +184,8 @@ src/
   bot.ts        — logica del bot e comandi (grammY)
   config.ts     — lettura e validazione delle variabili d'ambiente
   database.ts   — SQLite: schema e funzioni di accesso
-  llm.ts        — chiamate LLM (interpretazione, ricette, scontrini)
+  llm.ts        — chiamate LLM (interpretazione, ricette, scontrini, vocali)
+  audio.ts      — conversione OGG/Opus in WAV per la trascrizione
   pdf.ts        — estrazione testo e conversione in immagini dei PDF
   persona.ts    — identità, tono e terminologia di T.O.R.E.
   logger.ts     — log su console/journal
