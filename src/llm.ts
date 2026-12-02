@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { config } from "./config";
 import { log } from "./logger";
 import {
@@ -36,6 +37,8 @@ export interface RecipeResult {
   finale: string;
 }
 
+const SESSION_ID = process.env.OPENCODE_SESSION?.trim() || crypto.randomUUID();
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -51,12 +54,14 @@ async function chat(messages: ChatMessage[], model: string = config.llmModel): P
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${config.llmApiKey}`,
+          "x-opencode-session": SESSION_ID,
         },
         body: JSON.stringify({
           model,
           messages,
           temperature: 0.3,
         }),
+        signal: AbortSignal.timeout(90_000),
       });
     } catch (err) {
       if (attempt === maxAttempts) {

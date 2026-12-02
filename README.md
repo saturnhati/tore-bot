@@ -71,8 +71,8 @@ npm run dev
 | `OWNER_USER_ID` | Il tuo Telegram user ID: **solo** questo utente può usare il bot |
 | `LLM_API_KEY` | Chiave API dell'LLM (es. OpenCode Go) |
 | `LLM_BASE_URL` | Endpoint OpenAI-compatibile (default OpenCode Go) |
-| `LLM_MODEL` | Modello da usare (default `deepseek-v4-flash`) |
-| `LLM_VISION_MODEL` | Modello vision per leggere gli scontrini (default `deepseek-v4-flash-vision-exp`) |
+| `LLM_MODEL` | Modello da usare (default `deepseek-v4.1-flash`) |
+| `LLM_VISION_MODEL` | Modello vision per leggere gli scontrini (default `deepseek-v4.1-flash`) |
 | `DATA_DIR` | Cartella del database (default `./data`) |
 
 Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completions`, ad esempio `hy3`, `glm-5.2`, `kimi-k2.6`, `longcat-2.0`, `mimo-v2.5`.
