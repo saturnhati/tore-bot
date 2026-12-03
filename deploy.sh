@@ -9,7 +9,11 @@ echo "→ cartelle dati"
 mkdir -p data backups
 
 echo "→ scarico le modifiche da GitHub"
-git pull --rebase --autostash
+if [ -d .git ]; then
+  git pull --rebase --autostash
+else
+  echo "   salto il pull: questa copia non è un checkout git"
+fi
 
 echo "→ dipendenze"
 npm ci --silent
