@@ -106,6 +106,7 @@ With OpenCode Go you can switch between models compatible with `/chat/completion
 | `/apri <name>` | Mark a package as opened | `/apri pesto` |
 | `/finisci <name>` | Remove a finished food item | `/finisci latte` |
 | `/elimina <name>` | Remove a food item | `/elimina pesto` |
+| `/privacy` | How your data is handled | `/privacy` |
 | `/aiuto` | Show the command list | `/aiuto` |
 
 **Natural language** (the LLM understands and acts):
