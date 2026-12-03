@@ -15,7 +15,7 @@ T.O.R.E. è il bot della dispensa: registra alimenti, legge scontrini e vocali e
 
 ## Dove sono salvati
 
-Sul server del gestore, nel database SQLite `data/dispensa.db`.
+Sul server del gestore, nel database SQLite `data/dispensa.db`. I backup locali restano in `backups/`, leggibili solo dall'amministratore.
 
 ## Terze parti
 

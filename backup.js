@@ -1,3 +1,5 @@
+process.umask(0o077);
+
 const Database = require("better-sqlite3");
 const fs = require("fs");
 const path = require("path");
@@ -19,6 +21,7 @@ const dest = path.join(destDir, `dispensa-${stamp}.db`);
 const db = new Database(src, { readonly: true });
 db.backup(dest)
   .then(() => {
+    fs.chmodSync(dest, 0o600);
     console.log(`Backup creato: ${dest}`);
     db.close();
   })

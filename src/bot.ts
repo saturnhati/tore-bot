@@ -20,6 +20,8 @@ import { pdfToImages, pdfToText } from "./pdf";
 import { BOT_IDENTITY, TERMS } from "./persona";
 import type { Item, Location, ReceiptFollowup, ReceiptItem } from "./types";
 
+process.umask(0o077);
+
 db.init();
 
 const bot = new Bot(config.botToken);
