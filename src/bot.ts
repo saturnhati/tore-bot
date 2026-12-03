@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Bot, InlineKeyboard, type Context } from "grammy";
 import { config } from "./config";
+import { PRIVACY_TEXT } from "./privacy";
 import * as db from "./database";
 import {
   chatReply,
@@ -652,6 +653,7 @@ function helpHtml(): string {
     `<code>/osservazioni</code> — elenca le ${TERMS.observations}`,
     "<code>/eliminanota &lt;id&gt;</code> — rimuovi una nota",
     "<code>/status</code> — stato del bot e del database",
+    "<code>/privacy</code> — come vengono trattati i dati",
     "",
     "Oppure parlami in modo naturale (anche le preferenze: \"il cavolfiore mi fa schifo\").",
     "Puoi anche mandare un vocale: lo trascrivo e lo tratto come un messaggio.",
@@ -660,6 +662,10 @@ function helpHtml(): string {
 
 bot.command(["aiuto", "help"], async (ctx) => {
   await ctx.reply(helpHtml(), { parse_mode: "HTML" });
+});
+
+bot.command("privacy", async (ctx) => {
+  await ctx.reply(PRIVACY_TEXT);
 });
 
 bot.command("lista", async (ctx) => {
@@ -1173,6 +1179,7 @@ async function configureBotProfile(): Promise<void> {
       { command: "osservazioni", description: "Elenca le note salvate" },
       { command: "digest", description: "Invia ora il report scadenze" },
       { command: "status", description: "Stato del bot e del database" },
+      { command: "privacy", description: "Come vengono trattati i dati" },
       { command: "aiuto", description: "Tutti i comandi" },
     ]);
     await bot.api.setMyShortDescription(
