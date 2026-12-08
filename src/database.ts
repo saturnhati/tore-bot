@@ -162,6 +162,24 @@ export function deleteNote(id: number): boolean {
   return info.changes > 0;
 }
 
+/**
+ * Cancella inventario, eventi e osservazioni riportando il database a vuoto.
+ *
+ * @returns Numero di righe rimosse per ciascuna tabella.
+ */
+export function resetAll(): { items: number; events: number; notes: number } {
+  const reset = db.transaction(() => {
+    const items = db.prepare("DELETE FROM items").run().changes;
+    const events = db.prepare("DELETE FROM events").run().changes;
+    const notes = db.prepare("DELETE FROM notes").run().changes;
+    db.prepare("DELETE FROM sqlite_sequence").run();
+
+    return { items, events, notes };
+  });
+
+  return reset();
+}
+
 export function close(): void {
   db?.close();
 }

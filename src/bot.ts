@@ -654,6 +654,7 @@ function helpHtml(): string {
     `<code>/nota &lt;testo&gt;</code> — aggiungi una ${TERMS.observations} da ricordare`,
     `<code>/osservazioni</code> — elenca le ${TERMS.observations}`,
     "<code>/eliminanota &lt;id&gt;</code> — rimuovi una nota",
+    "<code>/reset</code> — azzera inventario, memoria e note (chiede conferma)",
     "<code>/status</code> — stato del bot e del database",
     "<code>/privacy</code> — come vengono trattati i dati",
     "",
@@ -778,6 +779,43 @@ bot.command("eliminanota", async (ctx) => {
     ok
       ? `🗑️ Nota <b>${id}</b> rimossa.`
       : `Nota <b>${id}</b> non trovata.`,
+    { parse_mode: "HTML" },
+  );
+});
+
+bot.command("reset", async (ctx) => {
+  const confirm = (ctx.match ?? "").trim().toLowerCase();
+
+  if (confirm !== "conferma") {
+    await ctx.reply(
+      [
+        "⚠️ <b>PROTOCOLLO DI AZZERAMENTO</b>",
+        "",
+        `Cancella <b>tutto</b>: ${TERMS.inventory}, ${TERMS.memory} e le ${TERMS.observations}.`,
+        "L'operazione non è reversibile.",
+        "",
+        "Per confermare scrivi <code>/reset conferma</code>.",
+      ].join("\n"),
+      { parse_mode: "HTML" },
+    );
+
+    return;
+  }
+
+  const cleared = db.resetAll();
+
+  history.length = 0;
+  pendingReceipts.clear();
+  await ctx.reply(
+    [
+      "♻️ <b>AZZERAMENTO COMPLETO.</b>",
+      "",
+      `Specimen rimossi: ${cleared.items}`,
+      `Eventi archiviati: ${cleared.events}`,
+      `Osservazioni rimosse: ${cleared.notes}`,
+      "",
+      "L'entità riparte da un contenitore vuoto.",
+    ].join("\n"),
     { parse_mode: "HTML" },
   );
 });
@@ -1182,6 +1220,7 @@ async function configureBotProfile(): Promise<void> {
       { command: "digest", description: "Invia ora il report scadenze" },
       { command: "status", description: "Stato del bot e del database" },
       { command: "privacy", description: "Come vengono trattati i dati" },
+      { command: "reset", description: "Azzera tutto (chiede conferma)" },
       { command: "aiuto", description: "Tutti i comandi" },
     ]);
     await bot.api.setMyShortDescription(

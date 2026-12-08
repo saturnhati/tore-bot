@@ -103,6 +103,7 @@ Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completi
 | `/nota <testo>` | Aggiungi una nota o preferenza permanente | `/nota il cavolfiore mi fa schifo` |
 | `/osservazioni` | Elenca le note salvate | `/osservazioni` |
 | `/eliminanota <id>` | Rimuovi una nota (l'id lo vedi con `/osservazioni`) | `/eliminanota 3` |
+| `/reset conferma` | Azzera inventario, memoria e note (senza argomenti chiede conferma) | `/reset conferma` |
 | `/apri <nome>` | Segna una confezione come aperta | `/apri pesto` |
 | `/finisci <nome>` | Rimuovi un alimento finito | `/finisci latte` |
 | `/elimina <nome>` | Rimuovi un alimento | `/elimina pesto` |

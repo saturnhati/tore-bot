@@ -103,6 +103,7 @@ With OpenCode Go you can switch between models compatible with `/chat/completion
 | `/nota <text>` | Add a note or permanent preference | `/nota il cavolfiore mi fa schifo` |
 | `/osservazioni` | List saved notes | `/osservazioni` |
 | `/eliminanota <id>` | Remove a note (the id is shown by `/osservazioni`) | `/eliminanota 3` |
+| `/reset conferma` | Wipe inventory, memory and notes (asks for confirmation without arguments) | `/reset conferma` |
 | `/apri <name>` | Mark a package as opened | `/apri pesto` |
 | `/finisci <name>` | Remove a finished food item | `/finisci latte` |
 | `/elimina <name>` | Remove a food item | `/elimina pesto` |
