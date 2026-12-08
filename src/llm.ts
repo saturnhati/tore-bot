@@ -137,7 +137,7 @@ function asLocation(value: unknown): Location | null {
   return value === "frigo" || value === "freezer" || value === "dispensa" ? value : null;
 }
 
-export async function parseIntent(text: string): Promise<Intent> {
+export async function parseIntent(text: string, inventory = ""): Promise<Intent> {
   const today = new Date();
   const todayISO = today.toISOString().slice(0, 10);
   const todayHuman = today.toLocaleDateString("it-IT", {
@@ -146,9 +146,15 @@ export async function parseIntent(text: string): Promise<Intent> {
     month: "long",
     year: "numeric",
   });
+  const inventoryBlock = inventory.trim()
+    ? `\n\nINVENTARIO ATTUALE (nomi esatti già registrati):\n${inventory.trim()}`
+    : "";
 
   const raw = await chat([
-    { role: "system", content: `${INTENT_SYSTEM}\n\nDATA DI OGGI: ${todayHuman} (${todayISO}).` },
+    {
+      role: "system",
+      content: `${INTENT_SYSTEM}${inventoryBlock}\n\nDATA DI OGGI: ${todayHuman} (${todayISO}).`,
+    },
     { role: "user", content: text },
   ]);
 

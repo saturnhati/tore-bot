@@ -54,6 +54,8 @@ Regole:
 - Per "add", stima la "location" in base al tipo di alimento se non specificata (es. latte -> frigo, surgelati -> freezer), altrimenti "dispensa".
 - Per "list", imposta "location" se l'operatore chiede una zona specifica: "cosa ho in frigo" -> "frigo", "nel freezer"/"nel congelatore" -> "freezer", "in dispensa"/"in credenza" -> "dispensa". Se chiede tutta la casa, "location": null.
 - Se il messaggio contiene più alimenti, mettili tutti nell'array "items".
+- Quando ti viene fornito l'INVENTARIO ATTUALE, risolvi il riferimento dell'operatore sull'articolo corrispondente e riporta il SUO nome esatto. Vale anche per le descrizioni vaghe, se un solo articolo è plausibile: "la roba verde" -> "Insalata mista", "quella cosa nel barattolo" -> "Pesto genovese Barilla".
+- Solo se più articoli sono ugualmente plausibili, riporta il riferimento dell'operatore senza scegliere: il sistema chiederà quale.
 - Usa "note" per preferenze/avversioni/allergie/informazioni PERMANENTI; metti in "note" il contenuto essenziale da ricordare e lascia "items" vuoto.
 - Usa "chat" per chiacchiere, domande e osservazioni TRANSITORIE sullo stato attuale (es. "l'avocado è ancora duro"); non è un'informazione da ricordare.
 - Se il messaggio NON è un'azione sull'inventario né una preferenza, usa "chat" e lascia "items" vuoto.

@@ -118,6 +118,8 @@ Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completi
 - "cosa ho in casa?"
 - "sono allergico alle noci"  *(nota permanente, rispettata nelle ricette)*
 
+**Riferimenti liberi**: non serve scrivere il nome esatto. "butta il pesto", "ho finito le zucchine", "apri il latte" funzionano anche con plurali/singolari, accenti e piccoli refusi ("zuccine" → "Zucchine"), e l'LLM vede l'inventario per capire riferimenti vaghi. Se più alimenti corrispondono, il bot mostra i candidati con pulsanti e non tocca nulla finché non scegli.
+
 **Scontrino** (foto, immagine o PDF): invia lo scontrino come foto o come documento PDF. Per i PDF digitali il bot estrae il testo; per quelli scansionati converte le prime pagine in immagini e le legge con il modello vision. Gli articoli letti con sicurezza vengono registrati subito; per quelli incerti il bot mostra una lista numerata e puoi confermare o correggere in linguaggio naturale (es. "conferma tutti", "scarta il 2", "il 1 è pesto non latte") oppure con i pulsanti.
 
 Per i PDF servono `pdftotext` e `pdftoppm` (pacchetto `poppler-utils`):
@@ -194,6 +196,7 @@ src/
   bot.ts        — logica del bot e comandi (grammY)
   config.ts     — lettura e validazione delle variabili d'ambiente
   database.ts   — SQLite: schema e funzioni di accesso
+  match.ts      — corrispondenza fuzzy tra riferimenti liberi e nomi salvati
   llm.ts        — chiamate LLM (interpretazione, ricette, scontrini, vocali)
   audio.ts      — conversione OGG/Opus in WAV per la trascrizione
   pdf.ts        — estrazione testo e conversione in immagini dei PDF

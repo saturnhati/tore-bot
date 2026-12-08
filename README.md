@@ -119,6 +119,8 @@ With OpenCode Go you can switch between models compatible with `/chat/completion
 - "cosa ho in casa?" — *what do I have at home?*
 - "sono allergico alle noci" — *I'm allergic to nuts* (permanent note, respected in recipes)
 
+**Loose references**: you don't need the exact name. "butta il pesto" (*throw away the pesto*), "ho finito le zucchine" (*I finished the courgettes*), "apri il latte" (*open the milk*) work with plurals/singulars, accents and small typos ("zuccine" → "Zucchine"), and the LLM sees the inventory to resolve vague references. When several items match, the bot shows the candidates as buttons and changes nothing until you pick one.
+
 **Receipt** (photo, image or PDF): send the receipt as a photo or a PDF document. For digital PDFs the bot extracts the text; for scanned PDFs it turns the first pages into images and reads them with the vision model. Items read with confidence are recorded immediately; for uncertain items the bot shows a numbered list and you can confirm or correct them in natural language (e.g. "conferma tutti", "scarta il 2", "il 1 è pesto non latte") or with the buttons.
 
 PDFs require `pdftotext` and `pdftoppm` (package `poppler-utils`):
@@ -195,6 +197,7 @@ src/
   bot.ts        — bot logic and commands (grammY)
   config.ts     — environment variable loading and validation
   database.ts   — SQLite: schema and data access
+  match.ts      — fuzzy matching between loose references and stored names
   llm.ts        — LLM calls (intent, recipes, receipts, voice)
   audio.ts      — OGG/Opus to WAV conversion for transcription
   pdf.ts        — text extraction and PDF-to-image conversion

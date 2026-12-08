@@ -18,7 +18,8 @@ import {
 import { error, log } from "./logger";
 import { pdfToImages, pdfToText } from "./pdf";
 import { BOT_IDENTITY, TERMS } from "./persona";
-import type { Item, Location, ReceiptFollowup, ReceiptItem } from "./types";
+import type { Item, IntentItem, Location, ReceiptFollowup, ReceiptItem } from "./types";
+import { AMBIGUITY_MARGIN, rankItems } from "./match";
 
 process.umask(0o077);
 
@@ -48,7 +49,7 @@ const EVENT_LABEL: Record<string, string> = {
   removed: "SMALTIMENTO",
 };
 
-type Reply = { html: string; plain: string };
+type Reply = { html: string; plain: string; replyMarkup?: InlineKeyboard };
 type HistoryEntry = { role: "user" | "assistant"; content: string };
 const history: HistoryEntry[] = [];
 const pendingReceipts = new Map<number, ReceiptItem[]>();
@@ -336,8 +337,101 @@ function renderRecipes(r: RecipeResult): Reply {
   return { html: html.join("\n"), plain: plain.join("\n") };
 }
 
-function nameMatch(name: string): Item | undefined {
-  return db.findItemsByName(name)[0];
+type MatchAction = "open" | "finish" | "remove";
+
+type Resolution =
+  | { kind: "one"; item: Item }
+  | { kind: "many"; candidates: Item[] }
+  | { kind: "none" };
+
+function resolveItem(name: string): Resolution {
+  const ranked = rankItems(db.listItems(), name, 5);
+
+  if (ranked.length === 0) {
+    return { kind: "none" };
+  }
+
+  const top = ranked[0];
+  const close = ranked.filter((candidate) => top.score - candidate.score <= AMBIGUITY_MARGIN);
+
+  if (close.length > 1) return { kind: "many", candidates: close.map((candidate) => candidate.item) };
+
+  return { kind: "one", item: top.item };
+}
+
+function truncateLabel(text: string, max = 40): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function ambiguityKeyboard(action: MatchAction, candidates: Item[]): InlineKeyboard {
+  const keyboard = new InlineKeyboard();
+
+  for (const [index, item] of candidates.entries()) {
+    const label = `${index + 1}. ${item.name}`;
+    keyboard.text(truncateLabel(label), `pick:${action}:${item.id}`).row();
+  }
+
+  return keyboard;
+}
+
+function ambiguityReply(query: string, action: MatchAction, candidates: Item[]): Reply {
+  const heading = `⚠️ <b>RIFERIMENTO AMBIGUO</b> — "${esc(query)}" corrisponde a ${candidates.length} unità. Scegli:`;
+  const list = candidates.map(
+    (item, index) => `${index + 1}. <b>${esc(item.name)}</b> · ${esc(item.location)}`,
+  );
+  const plainList = candidates.map(
+    (item, index) => `${index + 1}. ${item.name} · ${item.location}`,
+  );
+
+  return {
+    html: [heading, "", ...list].join("\n"),
+    plain: [`RIFERIMENTO AMBIGUO — "${query}" corrisponde a ${candidates.length} unità. Scegli:`, ...plainList].join("\n"),
+    replyMarkup: ambiguityKeyboard(action, candidates),
+  };
+}
+
+async function replyAmbiguity(
+  ctx: Context,
+  query: string,
+  action: MatchAction,
+  candidates: Item[],
+): Promise<void> {
+  const reply = ambiguityReply(query, action, candidates);
+
+  await ctx.reply(reply.html, {
+    parse_mode: "HTML",
+    reply_markup: ambiguityKeyboard(action, candidates),
+  });
+}
+
+type IntentResolution =
+  | { kind: "ok"; pairs: Array<{ input: IntentItem; item: Item }>; missing: string[] }
+  | { kind: "many"; query: string; candidates: Item[] };
+
+function resolveIntentItems(inputs: IntentItem[]): IntentResolution {
+  const pairs: Array<{ input: IntentItem; item: Item }> = [];
+  const missing: string[] = [];
+
+  for (const input of inputs) {
+    if (!input.name) {
+      continue;
+    }
+
+    const resolution = resolveItem(input.name);
+
+    if (resolution.kind === "none") {
+      missing.push(input.name);
+      continue;
+    }
+
+    if (resolution.kind === "many") {
+      return { kind: "many", query: input.name, candidates: resolution.candidates };
+    }
+
+    pairs.push({ input, item: resolution.item });
+  }
+
+  return { kind: "ok", pairs, missing };
 }
 
 function locationFromText(text: string): Location | null {
@@ -349,7 +443,7 @@ function locationFromText(text: string): Location | null {
 }
 
 async function handleIntent(text: string): Promise<Reply> {
-  const { intent, items, query, note, location } = await parseIntent(text);
+  const { intent, items, query, note, location } = await parseIntent(text, inventoryContext());
 
   switch (intent) {
     case "add": {
@@ -366,71 +460,80 @@ async function handleIntent(text: string): Promise<Reply> {
     }
 
     case "open": {
+      const resolution = resolveIntentItems(items);
+
+      if (resolution.kind === "many") {
+        return ambiguityReply(resolution.query, "open", resolution.candidates);
+      }
+
       const html: string[] = [];
       const plain: string[] = [];
-      for (const i of items) {
-        if (!i.name) continue;
-        const match = nameMatch(i.name);
-        if (!match) {
-          html.push(`⚠️ "${esc(i.name)}" non presente nei ${TERMS.inventory}.`);
-          plain.push(`⚠️ "${i.name}" non presente nei ${TERMS.inventory}.`);
-          continue;
-        }
-        const daysAgo = i.opened_days_ago ?? 0;
+
+      for (const missing of resolution.missing) {
+        html.push(`⚠️ "${esc(missing)}" non presente nei ${TERMS.inventory}.`);
+        plain.push(`⚠️ "${missing}" non presente nei ${TERMS.inventory}.`);
+      }
+
+      for (const { input, item } of resolution.pairs) {
+        const daysAgo = input.opened_days_ago ?? 0;
         const openedAt =
           daysAgo > 0 ? new Date(Date.now() - daysAgo * 86_400_000).toISOString() : null;
-        const opened = db.openItem(match.id, { shelfDays: i.shelf_days_after_open, openedAt });
+        const opened = db.openItem(item.id, { shelfDays: input.shelf_days_after_open, openedAt });
         const days = opened?.shelf_days_after_open;
         const when = daysAgo > 0 ? ` (circa ${Math.round(daysAgo)} gg fa)` : "";
         html.push(
           days
-            ? `📖 <b>${esc(match.name)}</b> — apertura registrata${when}. Finestra di consumo stimata: ~${days} giorni.`
-            : `📖 <b>${esc(match.name)}</b> — apertura registrata${when}.`,
+            ? `📖 <b>${esc(item.name)}</b> — apertura registrata${when}. Finestra di consumo stimata: ~${days} giorni.`
+            : `📖 <b>${esc(item.name)}</b> — apertura registrata${when}.`,
         );
         plain.push(
           days
-            ? `📖 ${match.name} — apertura registrata${when}. Finestra di consumo stimata: ~${days} giorni.`
-            : `📖 ${match.name} — apertura registrata${when}.`,
+            ? `📖 ${item.name} — apertura registrata${when}. Finestra di consumo stimata: ~${days} giorni.`
+            : `📖 ${item.name} — apertura registrata${when}.`,
         );
       }
+
       html.push("Il decadimento è stato avviato.");
       plain.push("Il decadimento è stato avviato.");
+
       return { html: html.join("\n"), plain: plain.join("\n") };
     }
 
     case "consume": {
-      const html: string[] = [];
-      const plain: string[] = [];
-      for (const i of items) {
-        if (!i.name) continue;
-        const match = nameMatch(i.name);
-        if (!match) {
-          html.push(`⚠️ "${esc(i.name)}" non presente.`);
-          plain.push(`⚠️ "${i.name}" non presente.`);
-          continue;
-        }
-        db.consumeItem(match.id);
-        html.push(`🗑️ <b>${esc(match.name)}</b> rimosso. Archiviato in ${TERMS.consumptions}.`);
-        plain.push(`🗑️ ${match.name} rimosso. Archiviato in ${TERMS.consumptions}.`);
+      const resolution = resolveIntentItems(items);
+
+      if (resolution.kind === "many") {
+        return ambiguityReply(resolution.query, "finish", resolution.candidates);
       }
+
+      const html: string[] = resolution.missing.map((missing) => `⚠️ "${esc(missing)}" non presente.`);
+      const plain: string[] = resolution.missing.map((missing) => `⚠️ "${missing}" non presente.`);
+
+      for (const { item } of resolution.pairs) {
+        db.consumeItem(item.id);
+        html.push(`🗑️ <b>${esc(item.name)}</b> rimosso. Archiviato in ${TERMS.consumptions}.`);
+        plain.push(`🗑️ ${item.name} rimosso. Archiviato in ${TERMS.consumptions}.`);
+      }
+
       return { html: html.join("\n"), plain: plain.join("\n") };
     }
 
     case "remove": {
-      const html: string[] = [];
-      const plain: string[] = [];
-      for (const i of items) {
-        if (!i.name) continue;
-        const match = nameMatch(i.name);
-        if (!match) {
-          html.push(`⚠️ "${esc(i.name)}" non presente.`);
-          plain.push(`⚠️ "${i.name}" non presente.`);
-          continue;
-        }
-        db.removeItem(match.id);
-        html.push(`🗑️ <b>${esc(match.name)}</b> smaltito dai ${TERMS.inventory}.`);
-        plain.push(`🗑️ ${match.name} smaltito dai ${TERMS.inventory}.`);
+      const resolution = resolveIntentItems(items);
+
+      if (resolution.kind === "many") {
+        return ambiguityReply(resolution.query, "remove", resolution.candidates);
       }
+
+      const html: string[] = resolution.missing.map((missing) => `⚠️ "${esc(missing)}" non presente.`);
+      const plain: string[] = resolution.missing.map((missing) => `⚠️ "${missing}" non presente.`);
+
+      for (const { item } of resolution.pairs) {
+        db.removeItem(item.id);
+        html.push(`🗑️ <b>${esc(item.name)}</b> smaltito dai ${TERMS.inventory}.`);
+        plain.push(`🗑️ ${item.name} smaltito dai ${TERMS.inventory}.`);
+      }
+
       return { html: html.join("\n"), plain: plain.join("\n") };
     }
 
@@ -839,49 +942,89 @@ bot.command("suggerisci", async (ctx) => {
 
 bot.command("apri", async (ctx) => {
   const name = (ctx.match ?? "").trim();
+
   if (!name) {
     await ctx.reply("Uso: <code>/apri &lt;nome&gt;</code>", { parse_mode: "HTML" });
+
     return;
   }
-  const match = nameMatch(name);
-  if (!match) {
+
+  const resolution = resolveItem(name);
+
+  if (resolution.kind === "none") {
     await ctx.reply(`"${esc(name)}" non presente nei ${TERMS.inventory}.`, { parse_mode: "HTML" });
+
     return;
   }
-  db.openItem(match.id);
-  await ctx.reply(`📖 <b>${esc(match.name)}</b> — apertura registrata.`, { parse_mode: "HTML" });
+
+  if (resolution.kind === "many") {
+    await replyAmbiguity(ctx, name, "open", resolution.candidates);
+
+    return;
+  }
+
+  db.openItem(resolution.item.id);
+  await ctx.reply(`📖 <b>${esc(resolution.item.name)}</b> — apertura registrata.`, {
+    parse_mode: "HTML",
+  });
 });
 
 bot.command("finisci", async (ctx) => {
   const name = (ctx.match ?? "").trim();
+
   if (!name) {
     await ctx.reply("Uso: <code>/finisci &lt;nome&gt;</code>", { parse_mode: "HTML" });
+
     return;
   }
-  const match = nameMatch(name);
-  if (!match) {
+
+  const resolution = resolveItem(name);
+
+  if (resolution.kind === "none") {
     await ctx.reply(`"${esc(name)}" non presente.`, { parse_mode: "HTML" });
+
     return;
   }
-  db.consumeItem(match.id);
-  await ctx.reply(`🗑️ <b>${esc(match.name)}</b> rimosso. Archiviato in ${TERMS.consumptions}.`, {
+
+  if (resolution.kind === "many") {
+    await replyAmbiguity(ctx, name, "finish", resolution.candidates);
+
+    return;
+  }
+
+  db.consumeItem(resolution.item.id);
+  await ctx.reply(`🗑️ <b>${esc(resolution.item.name)}</b> rimosso. Archiviato in ${TERMS.consumptions}.`, {
     parse_mode: "HTML",
   });
 });
 
 bot.command("elimina", async (ctx) => {
   const name = (ctx.match ?? "").trim();
+
   if (!name) {
     await ctx.reply("Uso: <code>/elimina &lt;nome&gt;</code>", { parse_mode: "HTML" });
+
     return;
   }
-  const match = nameMatch(name);
-  if (!match) {
+
+  const resolution = resolveItem(name);
+
+  if (resolution.kind === "none") {
     await ctx.reply(`"${esc(name)}" non presente.`, { parse_mode: "HTML" });
+
     return;
   }
-  db.removeItem(match.id);
-  await ctx.reply(`🗑️ <b>${esc(match.name)}</b> smaltito dai ${TERMS.inventory}.`, { parse_mode: "HTML" });
+
+  if (resolution.kind === "many") {
+    await replyAmbiguity(ctx, name, "remove", resolution.candidates);
+
+    return;
+  }
+
+  db.removeItem(resolution.item.id);
+  await ctx.reply(`🗑️ <b>${esc(resolution.item.name)}</b> smaltito dai ${TERMS.inventory}.`, {
+    parse_mode: "HTML",
+  });
 });
 
 async function handleUserText(ctx: Context, text: string): Promise<void> {
@@ -902,7 +1045,10 @@ async function handleUserText(ctx: Context, text: string): Promise<void> {
 
   const reply = await withTyping(ctx, () => handleIntent(text));
   remember("assistant", reply.plain);
-  await ctx.reply(reply.html, { parse_mode: "HTML" });
+  await ctx.reply(reply.html, {
+    parse_mode: "HTML",
+    ...(reply.replyMarkup ? { reply_markup: reply.replyMarkup } : {}),
+  });
 }
 
 async function handleVoice(ctx: Context, fileId: string, mimeType: string): Promise<void> {
@@ -1118,6 +1264,33 @@ bot.callbackQuery(/^item:(finish|open):(\d+)$/, async (ctx) => {
       reply_markup: inventoryKeyboard(items),
     })
     .catch(() => {});
+});
+
+bot.callbackQuery(/^pick:(open|finish|remove):(\d+)$/, async (ctx) => {
+  const action = ctx.match[1];
+  const id = Number(ctx.match[2]);
+  const item = db.getItem(id);
+  if (!item) {
+    await ctx.answerCallbackQuery({ text: "Unità non trovata." });
+
+    return;
+  }
+
+  let text: string;
+
+  if (action === "open") {
+    db.openItem(id);
+    text = `📖 <b>${esc(item.name)}</b> — apertura registrata.`;
+  } else if (action === "finish") {
+    db.consumeItem(id);
+    text = `🗑️ <b>${esc(item.name)}</b> rimosso. Archiviato in ${TERMS.consumptions}.`;
+  } else {
+    db.removeItem(id);
+    text = `🗑️ <b>${esc(item.name)}</b> smaltito dai ${TERMS.inventory}.`;
+  }
+
+  await ctx.answerCallbackQuery({ text: `${item.name}: operazione registrata.` });
+  await ctx.editMessageText(text, { parse_mode: "HTML" }).catch(() => {});
 });
 
 function localDateTime(date: Date): { dateKey: string; hour: number } {
