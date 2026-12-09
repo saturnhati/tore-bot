@@ -24,7 +24,7 @@ Il messaggio dell'operatore è in italiano. Devi classificare l'intenzione e ris
 Le possibili azioni ("intent") sono:
 - "add": l'operatore aggiunge uno o più alimenti (acquisizione specimen)
 - "open": l'operatore ha aperto una confezione/barattolo/vasetto
-- "consume": l'operatore ha finito del tutto un alimento (consumo completato)
+- "consume": l'operatore ha consumato una o più unità di un alimento, anche solo una parte (es. "ne ho mangiata una", "ho finito il latte")
 - "remove": l'operatore vuole eliminare/buttare un alimento (smaltimento)
 - "list": l'operatore chiede cosa c'è in casa (inventario)
 - "suggest": l'operatore chiede cosa cucinare / idee ricette
@@ -38,6 +38,7 @@ Schema della risposta:
     {
       "name": "<nome alimento, singolare, minuscolo>",
       "quantity": "<quantità, es. '3', '1 barattolo', '500g', oppure null>",
+      "amount": "<solo per 'consume': quantità consumata adesso, es. '1', '200g', '0,5 l', oppure null>",
       "location": "<'frigo' | 'freezer' | 'dispensa' | null se non si capisce>",
       "shelf_days_after_open": <numero di giorni che dura dopo l'apertura, se lo sai, altrimenti null>,
       "opened_days_ago": <giorni fa in cui è stato aperto l'alimento, se specificato, altrimenti null>
@@ -49,6 +50,9 @@ Schema della risposta:
 }
 
 Regole:
+- Per "add", se l'operatore indica una quantità numerica (es. "3 kinder brioss", "2 confezioni", "1 kg di farina", "500g di pasta"), mettila in "quantity" come numero + unità quando presente ("3", "2 confezioni", "1 kg", "500g"). Non calcolare somme: se l'alimento è già in inventario, il sistema somma le quantità.
+- Per "consume", "amount" è la quantità consumata ADESSO, non quella che resta. Per gli alimenti a pezzi/confezioni (merendine, yogurt, uova, confezioni) usa un numero intero: "ne ho mangiata una" -> "1", "ne ho mangiate due" -> "2". Per gli alimenti misurati a peso/volume (farina, pasta, riso, zucchero, latte, olio...) usa numero + unità, come è registrato in inventario: "ho usato 200g di farina" -> "200g", "mezzo litro di latte" -> "0,5 l". Se l'operatore non indica quanto ne ha usato di un alimento misurato, "amount" -> null. Se dice di aver finito tutto l'alimento, imposta "amount" alla quantità totale attuale (la leggi nell'INVENTARIO ATTUALE) oppure null se la quantità non è nota. Se dice "ne ho mangiata una e ne restano 2", "amount" è comunque "1".
+- Riferimenti impliciti ("ne", "quello", "quella cosa", "il resto"): usa i messaggi precedenti per capire a quale alimento si riferisce. Usa i messaggi precedenti SOLO per risolvere il riferimento: classifica esclusivamente l'ULTIMO messaggio dell'operatore e non rieseguire le azioni passate.
 - Per "open", imposta "shelf_days_after_open" con una stima ragionevole se conosci la durata tipica dell'alimento dopo l'apertura (es. pesto 3-5 giorni, latte 3 giorni, salsa di pomodoro 3-4 giorni), altrimenti null.
 - Per "open", calcola "opened_days_ago" in base a QUANDO l'operatore dice di aver aperto, usando la DATA DI OGGI qui sotto: "ora"/"adesso"/"appena"/"stamattina" -> 0, "ieri" -> 1, "l'altro ieri" -> 2, "3 giorni fa" -> 3, "una settimana fa" -> 7, oppure un giorno specifico (es. "lunedì") calcolato rispetto a oggi. Se non viene specificato alcun tempo, "opened_days_ago" -> 0.
 - Per "add", stima la "location" in base al tipo di alimento se non specificata (es. latte -> frigo, surgelati -> freezer), altrimenti "dispensa".
@@ -82,7 +86,9 @@ Rispondi SOLO con un oggetto JSON valido, senza testo aggiuntivo:
 Requisiti:
 - 2-3 ricette; rispetta i vincoli della richiesta (veloce, fresco, caldo, proteico, leggero, vegetariano...).
 - "ingredients" è un elenco di 3-8 stringhe.
-- Se un ingrediente manca, segnalalo come carenza logistica nella "note".
+- Controlla le quantità indicate accanto agli alimenti: se un ingrediente c'è ma non basta per la ricetta, segnalalo come carenza logistica nella "note" (es. "pasta: 300 g disponibili, ne servono 400 g") e adatta le porzioni o proponi un'alternativa.
+- Se un ingrediente manca del tutto, segnalalo come carenza logistica nella "note".
+- Non inventare quantità non registrate: se un alimento non ha quantità, scrivi "quantità non registrata" e non dare per scontato che basti.
 - "anomalies" elenca gli alimenti urgenti da smaltire (stringhe brevi). Se non ce ne sono, array vuoto.
 - "finale" è UNA riga asciutta, mai sdolcinata.`;
 

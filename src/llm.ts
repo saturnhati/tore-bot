@@ -47,6 +47,11 @@ export interface RecipeResult {
   finale: string;
 }
 
+export interface IntentHistoryEntry {
+  role: "user" | "assistant";
+  content: string;
+}
+
 const SESSION_ID = process.env.OPENCODE_SESSION?.trim() || crypto.randomUUID();
 
 function sleep(ms: number): Promise<void> {
@@ -137,7 +142,17 @@ function asLocation(value: unknown): Location | null {
   return value === "frigo" || value === "freezer" || value === "dispensa" ? value : null;
 }
 
-export async function parseIntent(text: string, inventory = ""): Promise<Intent> {
+function asAmountString(value: unknown): string | null {
+  if (typeof value === "string" && value.trim() !== "") return value.trim();
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return String(value);
+  return null;
+}
+
+export async function parseIntent(
+  text: string,
+  inventory = "",
+  history: IntentHistoryEntry[] = [],
+): Promise<Intent> {
   const today = new Date();
   const todayISO = today.toISOString().slice(0, 10);
   const todayHuman = today.toLocaleDateString("it-IT", {
@@ -155,6 +170,7 @@ export async function parseIntent(text: string, inventory = ""): Promise<Intent>
       role: "system",
       content: `${INTENT_SYSTEM}${inventoryBlock}\n\nDATA DI OGGI: ${todayHuman} (${todayISO}).`,
     },
+    ...history.slice(-6).map((entry) => ({ role: entry.role, content: entry.content })),
     { role: "user", content: text },
   ]);
 
@@ -171,6 +187,7 @@ export async function parseIntent(text: string, inventory = ""): Promise<Intent>
     ? (obj.items as Array<Record<string, unknown>>).map((i) => ({
         name: typeof i.name === "string" ? i.name : "",
         quantity: typeof i.quantity === "string" ? i.quantity : null,
+        amount: asAmountString(i.amount),
         location: typeof i.location === "string" ? i.location : null,
         shelf_days_after_open:
           typeof i.shelf_days_after_open === "number" ? i.shelf_days_after_open : null,

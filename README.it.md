@@ -22,12 +22,13 @@ I prompt con personalità e terminologia sono in `src/persona.ts`.
 ## Cosa fa
 
 - **Inventario** — tieni traccia di cosa hai in casa, diviso per frigo / freezer / dispensa.
+- **Quantità** — registra i pezzi (merendine, yogurt, uova, confezioni) e i pesi/volumi (farina, pasta, riso, latte): quando consumi, il bot scala la quantità e archivia l'alimento solo quando arriva a zero.
 - **Scontrini** — manda una foto, un'immagine o un **PDF** dello scontrino e il bot legge gli alimenti e li registra; per gli articoli poco chiari chiede conferma prima di salvarli.
 - **Vocali** — manda un vocale e il bot lo trascrive; il testo viene trattato come un messaggio normale (acquisti, ricette, liste, conferme).
 - **Aperture** — segna quando apri una confezione ("ho aperto il pesto") e il bot stima entro quanti giorni va consumata.
 - **Anti-spreco** — evidenzia gli alimenti aperti da più tempo o in scadenza (🔴 da finire subito, 🟠 scade a breve).
 - **Report mattutino** — alle 9:00 manda le scadenze del giorno con una ricetta pronta; `/digest` lo invia subito.
-- **Suggerimenti ricette** — "cosa cucino stasera? veloce e proteico": il bot legge l'inventario e propone ricette usando prima gli alimenti urgenti.
+- **Suggerimenti ricette** — "cosa cucino stasera? veloce e proteico": il bot legge l'inventario, propone ricette usando prima gli alimenti urgenti e controlla se le quantità disponibili bastano.
 - **Note e preferenze** — registra allergie, avversioni e informazioni permanenti ("il cavolfiore mi fa schifo", "sono allergico alle noci") e le rispetta quando suggerisce le ricette.
 - **Conversazione libera** — puoi parlargli normalmente: distingue da solo tra azioni sull'inventario, note da ricordare e chiacchiere.
 - **Solo tu** — il bot risponde esclusivamente al tuo Telegram user ID (`OWNER_USER_ID`).
@@ -105,13 +106,15 @@ Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completi
 | `/eliminanota <id>` | Rimuovi una nota (l'id lo vedi con `/osservazioni`) | `/eliminanota 3` |
 | `/reset conferma` | Azzera inventario, memoria e note (senza argomenti chiede conferma) | `/reset conferma` |
 | `/apri <nome>` | Segna una confezione come aperta | `/apri pesto` |
-| `/finisci <nome>` | Rimuovi un alimento finito | `/finisci latte` |
+| `/finisci <nome>` | Registra il consumo di un'unità (a zero archivia; per i pesi chiede quanto) | `/finisci latte` |
 | `/elimina <nome>` | Rimuovi un alimento | `/elimina pesto` |
 | `/aiuto` | Mostra la lista comandi | `/aiuto` |
 
 **Linguaggio naturale** (l'LLM capisce e agisce):
 
 - "ho comprato 3 zucchine e un barattolo di pesto"
+- "ne ho mangiata una"  *(scala la quantità: da 3 a 2)*
+- "ho usato 200g di farina"  *(scala il peso registrato)*
 - "ho aperto il pesto"  *(il bot stima la durata dopo l'apertura)*
 - "ho finito il latte"
 - "cosa cucino stasera? veloce e proteico"
@@ -197,6 +200,7 @@ src/
   config.ts     — lettura e validazione delle variabili d'ambiente
   database.ts   — SQLite: schema e funzioni di accesso
   match.ts      — corrispondenza fuzzy tra riferimenti liberi e nomi salvati
+  quantity.ts   — conteggi (pezzi/confezioni) e misure (g/kg/ml/l): parsing e consumo
   llm.ts        — chiamate LLM (interpretazione, ricette, scontrini, vocali)
   audio.ts      — conversione OGG/Opus in WAV per la trascrizione
   pdf.ts        — estrazione testo e conversione in immagini dei PDF

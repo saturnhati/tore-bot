@@ -22,12 +22,13 @@ The personality and terminology prompts live in `src/persona.ts`.
 ## What it does
 
 - **Inventory** — keep track of what you have at home, split by fridge / freezer / pantry.
+- **Quantities** — track pieces (snacks, yoghurt, eggs, packages) and weights/volumes (flour, pasta, rice, milk): when you consume something the bot reduces the quantity and only archives the item when it reaches zero.
 - **Receipts** — send a photo, an image or a **PDF** of a receipt; the bot reads the food and records it, asking for confirmation on uncertain items.
 - **Voice notes** — send a voice note; the bot transcribes it and treats the text as a normal message (purchases, recipes, lists, confirmations).
 - **Openings** — mark when you open a package ("I opened the pesto") and the bot estimates how many days it will last.
 - **Anti-waste** — highlights food opened the longest or about to expire (🔴 eat now, 🟠 expiring soon).
 - **Morning report** — at 9:00 it sends the day's expiries with a ready recipe; `/digest` sends it immediately.
-- **Recipe suggestions** — "what can I cook tonight? quick and high-protein": the bot reads the inventory and suggests recipes that use urgent food first.
+- **Recipe suggestions** — "what can I cook tonight? quick and high-protein": the bot reads the inventory, suggests recipes that use urgent food first and checks whether the available quantities are enough.
 - **Notes and preferences** — store allergies, dislikes and permanent information ("I hate cauliflower", "I'm allergic to nuts") and respect them in recipe suggestions.
 - **Free conversation** — talk to it naturally: it distinguishes inventory actions, notes to remember and small talk.
 - **Only you** — the bot replies exclusively to your Telegram user ID (`OWNER_USER_ID`).
@@ -105,7 +106,7 @@ With OpenCode Go you can switch between models compatible with `/chat/completion
 | `/eliminanota <id>` | Remove a note (the id is shown by `/osservazioni`) | `/eliminanota 3` |
 | `/reset conferma` | Wipe inventory, memory and notes (asks for confirmation without arguments) | `/reset conferma` |
 | `/apri <name>` | Mark a package as opened | `/apri pesto` |
-| `/finisci <name>` | Remove a finished food item | `/finisci latte` |
+| `/finisci <name>` | Record one unit consumed (archives at zero; asks for the amount on weighed items) | `/finisci latte` |
 | `/elimina <name>` | Remove a food item | `/elimina pesto` |
 | `/privacy` | How your data is handled | `/privacy` |
 | `/aiuto` | Show the command list | `/aiuto` |
@@ -113,6 +114,8 @@ With OpenCode Go you can switch between models compatible with `/chat/completion
 **Natural language** (the LLM understands and acts):
 
 - "ho comprato 3 zucchine e un barattolo di pesto" — *I bought 3 courgettes and a jar of pesto*
+- "ne ho mangiata una" — *I ate one of them* (reduces the quantity: 3 → 2)
+- "ho usato 200g di farina" — *I used 200g of flour* (reduces the recorded weight)
 - "ho aperto il pesto" — *I opened the pesto* (the bot estimates its shelf life after opening)
 - "ho finito il latte" — *I finished the milk*
 - "cosa cucino stasera? veloce e proteico" — *what can I cook tonight? quick and high-protein*
@@ -198,6 +201,7 @@ src/
   config.ts     — environment variable loading and validation
   database.ts   — SQLite: schema and data access
   match.ts      — fuzzy matching between loose references and stored names
+  quantity.ts   — counts (pieces/packages) and measures (g/kg/ml/l): parsing and consumption
   llm.ts        — LLM calls (intent, recipes, receipts, voice)
   audio.ts      — OGG/Opus to WAV conversion for transcription
   pdf.ts        — text extraction and PDF-to-image conversion

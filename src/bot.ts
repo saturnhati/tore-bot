@@ -20,6 +20,7 @@ import { pdfToImages, pdfToText } from "./pdf";
 import { BOT_IDENTITY, TERMS } from "./persona";
 import type { Item, IntentItem, Location, ReceiptFollowup, ReceiptItem } from "./types";
 import { AMBIGUITY_MARGIN, rankItems } from "./match";
+import { parseAmount, type ConsumptionAmount } from "./quantity";
 
 process.umask(0o077);
 
@@ -275,7 +276,7 @@ function inventoryKeyboard(items: Item[], filter: Location | null = null): Inlin
     const label = item.name.length > 16 ? `${item.name.slice(0, 15)}…` : item.name;
     keyboard
       .row()
-      .text(`✅ ${label}`, `item:finish:${item.id}`)
+      .text(`🍽️ ${label}`, `item:finish:${item.id}`)
       .text(`📖 ${label}`, `item:open:${item.id}`);
   }
 
@@ -442,8 +443,54 @@ function locationFromText(text: string): Location | null {
   return null;
 }
 
+const FINISH_ALL_RE =
+  /\b(finit[oi]|finit[ae]|terminat[oi]|terminat[ae]|esaurit[oi]|esaurit[ae]|consumat[oi] tutt[oi]|mangiat[oi] tutt[oi]|bevut[oi] tutt[oi]|non ne (?:ho|resta|restano) pi[uù]|non ce ne)\b/i;
+
+function consumeAmount(input: IntentItem, text: string): ConsumptionAmount {
+  if (input.amount) {
+    const parsed = parseAmount(input.amount);
+    if (parsed) return parsed;
+  }
+  if (FINISH_ALL_RE.test(text)) return "all";
+  return "needs-amount";
+}
+
+function consumptionHtml(result: db.ConsumeResult): string {
+  const name = esc(result.item.name);
+
+  switch (result.status) {
+    case "updated":
+      return `🍽️ <b>${name}</b> — consumo registrato: -${esc(result.consumed)}. Ne restano ${esc(result.remaining)}.`;
+    case "removed":
+      return `🗑️ <b>${name}</b> esaurito. Archiviato in ${TERMS.consumptions}.`;
+    case "unit-mismatch":
+      return `⚠️ <b>${name}</b> è registrato come "${esc(result.item.quantity ?? "quantità non nota")}": indica la quantità con la stessa unità.`;
+    case "needs-amount":
+      return `⚠️ <b>${name}</b>: quanto ne hai consumato? Indica il peso, es. "200g".`;
+  }
+}
+
+function consumptionPlain(result: db.ConsumeResult): string {
+  const name = result.item.name;
+
+  switch (result.status) {
+    case "updated":
+      return `🍽️ ${name} — consumo registrato: -${result.consumed}. Ne restano ${result.remaining}.`;
+    case "removed":
+      return `🗑️ ${name} esaurito. Archiviato in ${TERMS.consumptions}.`;
+    case "unit-mismatch":
+      return `⚠️ ${name} è registrato come "${result.item.quantity ?? "quantità non nota"}": indica la quantità con la stessa unità.`;
+    case "needs-amount":
+      return `⚠️ ${name}: quanto ne hai consumato? Indica il peso, es. "200g".`;
+  }
+}
+
 async function handleIntent(text: string): Promise<Reply> {
-  const { intent, items, query, note, location } = await parseIntent(text, inventoryContext());
+  const { intent, items, query, note, location } = await parseIntent(
+    text,
+    inventoryContext(),
+    history.slice(0, -1),
+  );
 
   switch (intent) {
     case "add": {
@@ -451,8 +498,12 @@ async function handleIntent(text: string): Promise<Reply> {
         .filter((i) => i.name)
         .map((i) => db.addItem({ name: i.name, quantity: i.quantity, location: i.location }));
       if (added.length === 0) return { html: "Non ho capito cosa acquisire.", plain: "Non ho capito cosa acquisire." };
-      const htmlLines = added.map((i) => `➕ <b>${esc(i.name)}</b> · ${esc(i.location)}`);
-      const plainLines = added.map((i) => `➕ ${i.name} · ${i.location}`);
+      const htmlLines = added.map(
+        (i) => `➕ <b>${esc(i.name)}</b>${i.quantity ? ` · ${esc(i.quantity)}` : ""} · ${esc(i.location)}`,
+      );
+      const plainLines = added.map(
+        (i) => `➕ ${i.name}${i.quantity ? ` · ${i.quantity}` : ""} · ${i.location}`,
+      );
       return {
         html: `<b>ACQUISIZIONE REGISTRATA:</b>\n${htmlLines.join("\n")}\n\nSpecimen inseriti in ${TERMS.inventory}. Il conto alla rovescia è iniziato.`,
         plain: `ACQUISIZIONE REGISTRATA:\n${plainLines.join("\n")}\n\nSpecimen inseriti in ${TERMS.inventory}. Il conto alla rovescia è iniziato.`,
@@ -509,10 +560,11 @@ async function handleIntent(text: string): Promise<Reply> {
       const html: string[] = resolution.missing.map((missing) => `⚠️ "${esc(missing)}" non presente.`);
       const plain: string[] = resolution.missing.map((missing) => `⚠️ "${missing}" non presente.`);
 
-      for (const { item } of resolution.pairs) {
-        db.consumeItem(item.id);
-        html.push(`🗑️ <b>${esc(item.name)}</b> rimosso. Archiviato in ${TERMS.consumptions}.`);
-        plain.push(`🗑️ ${item.name} rimosso. Archiviato in ${TERMS.consumptions}.`);
+      for (const { input, item } of resolution.pairs) {
+        const outcome = db.consumeItem(item.id, consumeAmount(input, text));
+        if (!outcome) continue;
+        html.push(consumptionHtml(outcome));
+        plain.push(consumptionPlain(outcome));
       }
 
       return { html: html.join("\n"), plain: plain.join("\n") };
@@ -731,7 +783,7 @@ bot.command("start", async (ctx) => {
     "<code>/status</code> — stato del sistema",
     "<code>/aiuto</code> — protocolli disponibili",
     "",
-    'Parlami pure liberamente: "ho aperto il pesto", "cosa cucino? veloce e proteico".',
+    'Parlami pure liberamente: "ho comprato 3 kinder brioss", "ne ho mangiata una", "cosa cucino? veloce e proteico".',
     "Puoi anche mandare un <b>vocale</b>: lo trascrivo e lo tratto come un messaggio.",
   ].join("\n");
   const keyboard = new InlineKeyboard()
@@ -751,7 +803,7 @@ function helpHtml(): string {
     `<code>/suggerisci [filtri]</code> — ${TERMS.recommendations}`,
     "<code>/digest</code> — invia ora il report scadenze",
     "<code>/apri &lt;nome&gt;</code> — registra l'apertura di una confezione",
-    `<code>/finisci &lt;nome&gt;</code> — archivia in ${TERMS.consumptions}`,
+    `<code>/finisci &lt;nome&gt;</code> — registra il consumo di una unità (a zero archivia)`,
     "<code>/elimina &lt;nome&gt;</code> — smaltimento specimen",
     `<code>/memoria</code> — ${TERMS.memory} (ultimi eventi)`,
     `<code>/nota &lt;testo&gt;</code> — aggiungi una ${TERMS.observations} da ricordare`,
@@ -762,6 +814,7 @@ function helpHtml(): string {
     "<code>/privacy</code> — come vengono trattati i dati",
     "",
     "Oppure parlami in modo naturale (anche le preferenze: \"il cavolfiore mi fa schifo\").",
+    "Le quantità si aggiornano: \"ho comprato 3 kinder brioss\", \"ne ho mangiata una\", \"ho usato 200g di farina\".",
     "Puoi anche mandare un vocale: lo trascrivo e lo tratto come un messaggio.",
   ].join("\n");
 }
@@ -969,11 +1022,13 @@ bot.command("apri", async (ctx) => {
   });
 });
 
-bot.command("finisci", async (ctx) => {
+bot.command(["finisci", "consuma"], async (ctx) => {
   const name = (ctx.match ?? "").trim();
 
   if (!name) {
-    await ctx.reply("Uso: <code>/finisci &lt;nome&gt;</code>", { parse_mode: "HTML" });
+    await ctx.reply("Uso: <code>/finisci &lt;nome&gt;</code> — registra il consumo di una unità.", {
+      parse_mode: "HTML",
+    });
 
     return;
   }
@@ -992,8 +1047,8 @@ bot.command("finisci", async (ctx) => {
     return;
   }
 
-  db.consumeItem(resolution.item.id);
-  await ctx.reply(`🗑️ <b>${esc(resolution.item.name)}</b> rimosso. Archiviato in ${TERMS.consumptions}.`, {
+  const outcome = db.consumeItem(resolution.item.id);
+  await ctx.reply(outcome ? consumptionHtml(outcome) : "Unità non trovata.", {
     parse_mode: "HTML",
   });
 });
@@ -1250,8 +1305,17 @@ bot.callbackQuery(/^item:(finish|open):(\d+)$/, async (ctx) => {
   }
 
   if (action === "finish") {
-    db.consumeItem(id);
-    await ctx.answerCallbackQuery({ text: `${item.name} archiviato.` });
+    const outcome = db.consumeItem(id);
+    const text = !outcome
+      ? "Unità non trovata."
+      : outcome.status === "updated"
+        ? `${item.name}: ne restano ${outcome.remaining}.`
+        : outcome.status === "removed"
+          ? `${item.name} archiviato.`
+          : outcome.status === "needs-amount"
+            ? `${item.name}: indica quanto ne hai usato.`
+            : `${item.name}: unità non compatibile.`;
+    await ctx.answerCallbackQuery({ text });
   } else {
     db.openItem(id);
     await ctx.answerCallbackQuery({ text: `${item.name} segnato come aperto.` });
@@ -1282,8 +1346,8 @@ bot.callbackQuery(/^pick:(open|finish|remove):(\d+)$/, async (ctx) => {
     db.openItem(id);
     text = `📖 <b>${esc(item.name)}</b> — apertura registrata.`;
   } else if (action === "finish") {
-    db.consumeItem(id);
-    text = `🗑️ <b>${esc(item.name)}</b> rimosso. Archiviato in ${TERMS.consumptions}.`;
+    const outcome = db.consumeItem(id);
+    text = outcome ? consumptionHtml(outcome) : "Unità non trovata.";
   } else {
     db.removeItem(id);
     text = `🗑️ <b>${esc(item.name)}</b> smaltito dai ${TERMS.inventory}.`;
@@ -1385,7 +1449,7 @@ async function configureBotProfile(): Promise<void> {
       { command: "scadenze", description: "Cosa sta per scadere" },
       { command: "suggerisci", description: "Idee ricette" },
       { command: "apri", description: "Segna una confezione come aperta" },
-      { command: "finisci", description: "Archivia un alimento finito" },
+      { command: "finisci", description: "Registra un consumo (pezzi o peso)" },
       { command: "elimina", description: "Smaltisci un alimento" },
       { command: "memoria", description: "Ultimi eventi" },
       { command: "nota", description: "Aggiungi una nota o preferenza" },

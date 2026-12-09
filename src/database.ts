@@ -2,6 +2,16 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { config } from "./config";
+import {
+  applyConsumption,
+  formatMeasure,
+  formatQuantity,
+  parseQuantity,
+  sameUnit,
+  type ConsumptionAmount,
+  type ConsumptionOutcome,
+  type ParsedQuantity,
+} from "./quantity";
 import type { EventType, InventoryEvent, Item, Location, Note } from "./types";
 
 let db: Database.Database;
@@ -57,6 +67,26 @@ function logEvent(itemName: string, type: EventType, note: string | null = null)
   );
 }
 
+function sameQuantityKind(existing: ParsedQuantity, incoming: ParsedQuantity): boolean {
+  if (existing.kind === "count" && incoming.kind === "count") {
+    return sameUnit(existing.unit, incoming.unit);
+  }
+  if (existing.kind === "measure" && incoming.kind === "measure") {
+    return existing.base === incoming.base;
+  }
+  return false;
+}
+
+function mergeQuantities(existing: ParsedQuantity, incoming: ParsedQuantity): string | null {
+  if (existing.kind === "count" && incoming.kind === "count") {
+    return formatQuantity(existing.count + incoming.count, existing.unit || incoming.unit);
+  }
+  if (existing.kind === "measure" && incoming.kind === "measure") {
+    return formatMeasure(existing.amount + incoming.amount, existing.base);
+  }
+  return null;
+}
+
 export function addItem(input: {
   name: string;
   quantity?: string | null;
@@ -64,11 +94,46 @@ export function addItem(input: {
   category?: string | null;
 }): Item {
   const name = input.name.trim();
+  const location = normalizeLocation(input.location);
+
+  const incoming = parseQuantity(input.quantity);
+  if (incoming) {
+    const candidates = db
+      .prepare(
+        "SELECT * FROM items WHERE lower(trim(name)) = lower(trim(?)) AND location = ? ORDER BY created_at DESC",
+      )
+      .all(name, location) as Item[];
+
+    const withQuantity = candidates.filter((candidate) => parseQuantity(candidate.quantity) !== null);
+    const target = withQuantity.find((candidate) =>
+      sameQuantityKind(parseQuantity(candidate.quantity)!, incoming),
+    );
+
+    if (target) {
+      const existing = parseQuantity(target.quantity)!;
+      const quantity = mergeQuantities(existing, incoming);
+      if (quantity) {
+        db.prepare("UPDATE items SET quantity = ? WHERE id = ?").run(quantity, target.id);
+        logEvent(name, "bought", `+${input.quantity} · totale ${quantity}`);
+        return getItem(target.id)!;
+      }
+    }
+
+    // Un alimento già registrato senza quantità: la prima quantità nota la completa
+    // invece di creare un duplicato.
+    const empty = candidates.find((candidate) => !candidate.quantity);
+    if (empty) {
+      db.prepare("UPDATE items SET quantity = ? WHERE id = ?").run(input.quantity, empty.id);
+      logEvent(name, "bought", `quantità registrata: ${input.quantity}`);
+      return getItem(empty.id)!;
+    }
+  }
+
   const info = db
     .prepare(
       "INSERT INTO items (name, category, location, quantity, created_at) VALUES (?, ?, ?, ?, ?)",
     )
-    .run(name, input.category ?? null, normalizeLocation(input.location), input.quantity ?? null, now());
+    .run(name, input.category ?? null, location, input.quantity ?? null, now());
   logEvent(name, "bought", input.quantity ?? null);
   return getItem(Number(info.lastInsertRowid))!;
 }
@@ -101,12 +166,44 @@ export function openItem(
   return getItem(id);
 }
 
-export function consumeItem(id: number): Item | undefined {
+export type ConsumeResult = ConsumptionOutcome & { item: Item };
+
+/**
+ * Registra il consumo di una o più unità di un alimento.
+ *
+ * Con un conteggio (es. "3") scala di una unità (o della quantità indicata) e
+ * rimuove l'alimento solo quando arriva a zero. Con un peso/volume (es. "1 kg")
+ * sottrae la quantità usata. Con quantità non conteggiabili (es. "mezzo") o
+ * assenti rimuove l'intero alimento.
+ *
+ * @param id Identificativo dell'alimento.
+ * @param amount Quantità consumata, "all" per archiviare tutto, oppure
+ *   "needs-amount" se non specificata (default).
+ * @returns Esito del consumo, oppure undefined se l'alimento non esiste.
+ */
+export function consumeItem(
+  id: number,
+  amount: ConsumptionAmount = "needs-amount",
+): ConsumeResult | undefined {
   const item = getItem(id);
   if (!item) return undefined;
-  db.prepare("DELETE FROM items WHERE id = ?").run(id);
-  logEvent(item.name, "consumed");
-  return item;
+
+  const outcome = applyConsumption(item.quantity, amount);
+
+  if (outcome.status === "removed") {
+    db.prepare("DELETE FROM items WHERE id = ?").run(id);
+    const note = amount === "all" ? `tutto (${outcome.consumed})` : `-${outcome.consumed} (esaurito)`;
+    logEvent(item.name, "consumed", note);
+    return { ...outcome, item };
+  }
+
+  if (outcome.status === "updated") {
+    db.prepare("UPDATE items SET quantity = ? WHERE id = ?").run(outcome.quantity, id);
+    logEvent(item.name, "consumed", `-${outcome.consumed} (restano ${outcome.remaining})`);
+    return { ...outcome, item: getItem(id)! };
+  }
+
+  return { ...outcome, item };
 }
 
 export function removeItem(id: number): Item | undefined {

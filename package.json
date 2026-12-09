@@ -6,7 +6,8 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/bot.js",
-    "dev": "tsx src/bot.ts"
+    "dev": "tsx src/bot.ts",
+    "test": "tsx --test src/*.test.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",

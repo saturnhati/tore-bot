@@ -35,6 +35,7 @@ export type IntentName =
 export interface IntentItem {
   name: string;
   quantity?: string | null;
+  amount?: string | null;
   location?: string | null;
   shelf_days_after_open?: number | null;
   opened_days_ago?: number | null;
