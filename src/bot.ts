@@ -6,6 +6,7 @@ import { PRIVACY_TEXT } from "./privacy";
 import * as db from "./database";
 import {
   chatReply,
+  LlmError,
   parseIntent,
   parseReceipt,
   parseReceiptFollowup,
@@ -19,12 +20,27 @@ import { error, log } from "./logger";
 import { pdfToImages, pdfToText } from "./pdf";
 import { BOT_IDENTITY, TERMS } from "./persona";
 import type { Item, IntentItem, Location, ReceiptFollowup, ReceiptItem } from "./types";
-import { AMBIGUITY_MARGIN, rankItems } from "./match";
+import { guessLocation, isFridgeAfterOpen, parseExpiry } from "./categorize";
+import { shelfDaysAfterOpen } from "./shelflife";
+import { AMBIGUITY_MARGIN, nameKey, rankItems } from "./match";
+import {
+  clearPending,
+  getPending,
+  isCancelReply,
+  parseAmountReply,
+  parsePickReply,
+  setPending,
+  type PendingAction,
+} from "./pending";
 import { parseAmount, type ConsumptionAmount } from "./quantity";
 
 process.umask(0o077);
 
 db.init();
+const dedupe = db.mergeDuplicates();
+if (dedupe.merged > 0) {
+  log(`Deduplica all'avvio: ${dedupe.merged} righe unite in ${dedupe.groups} gruppi.`);
+}
 
 const bot = new Bot(config.botToken);
 
@@ -48,6 +64,7 @@ const EVENT_LABEL: Record<string, string> = {
   opened: "APERTURA",
   consumed: "CONSUMO",
   removed: "SMALTIMENTO",
+  moved: "SPOSTAMENTO",
 };
 
 type Reply = { html: string; plain: string; replyMarkup?: InlineKeyboard };
@@ -145,9 +162,11 @@ function urgency(item: Item): { emoji: string; note: string } | null {
 function expiryLine(item: Item): string {
   const left = daysLeft(item);
   if (left === null) return "";
-  if (left < 0) return "scaduto";
-  if (left <= 1) return "da finire subito";
-  return `scade tra ${Math.ceil(left)} gg`;
+
+  const when = deadline(item)?.toLocaleDateString("it-IT", { day: "numeric", month: "short" }) ?? "";
+  if (left < 0) return `scaduto${when ? ` (${when})` : ""}`;
+  if (left <= 1) return `da finire subito${when ? ` (${when})` : ""}`;
+  return when ? `scade il ${when} · ${Math.ceil(left)} gg` : `scade tra ${Math.ceil(left)} gg`;
 }
 
 function expiringItems(maxDays = 3): Item[] {
@@ -338,15 +357,15 @@ function renderRecipes(r: RecipeResult): Reply {
   return { html: html.join("\n"), plain: plain.join("\n") };
 }
 
-type MatchAction = "open" | "finish" | "remove";
+type MatchAction = "open" | "finish" | "remove" | "move";
 
 type Resolution =
   | { kind: "one"; item: Item }
   | { kind: "many"; candidates: Item[] }
   | { kind: "none" };
 
-function resolveItem(name: string): Resolution {
-  const ranked = rankItems(db.listItems(), name, 5);
+function resolveItem(name: string, location: Location | null = null): Resolution {
+  const ranked = rankItems(db.listItems(), name, 6);
 
   if (ranked.length === 0) {
     return { kind: "none" };
@@ -355,20 +374,42 @@ function resolveItem(name: string): Resolution {
   const top = ranked[0];
   const close = ranked.filter((candidate) => top.score - candidate.score <= AMBIGUITY_MARGIN);
 
-  if (close.length > 1) return { kind: "many", candidates: close.map((candidate) => candidate.item) };
+  // Righe identiche (stesso nome, zona e quantità) non sono un'ambiguità.
+  const seen = new Set<string>();
+  const candidates: Item[] = [];
+  for (const rankedItem of close) {
+    const key = `${rankedItem.item.location}|${nameKey(rankedItem.item.name)}|${rankedItem.item.quantity ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push(rankedItem.item);
+  }
 
-  return { kind: "one", item: top.item };
+  const scoped = location ? candidates.filter((item) => item.location === location) : [];
+  const pool = scoped.length > 0 ? scoped : candidates;
+
+  if (pool.length > 1) return { kind: "many", candidates: pool };
+
+  return { kind: "one", item: pool[0] };
 }
 
 function truncateLabel(text: string, max = 40): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+function describeCandidate(item: Item): string {
+  return [
+    item.name,
+    item.quantity ?? "q.tà n.d.",
+    LOCATION_LABEL[item.location] ?? item.location,
+    `dal ${formatDate(item.created_at)}`,
+  ].join(" · ");
+}
+
 function ambiguityKeyboard(action: MatchAction, candidates: Item[]): InlineKeyboard {
   const keyboard = new InlineKeyboard();
 
   for (const [index, item] of candidates.entries()) {
-    const label = `${index + 1}. ${item.name}`;
+    const label = `${index + 1}. ${item.name}${item.quantity ? ` (${item.quantity})` : ""} · ${item.location}`;
     keyboard.text(truncateLabel(label), `pick:${action}:${item.id}`).row();
   }
 
@@ -378,10 +419,10 @@ function ambiguityKeyboard(action: MatchAction, candidates: Item[]): InlineKeybo
 function ambiguityReply(query: string, action: MatchAction, candidates: Item[]): Reply {
   const heading = `⚠️ <b>RIFERIMENTO AMBIGUO</b> — "${esc(query)}" corrisponde a ${candidates.length} unità. Scegli:`;
   const list = candidates.map(
-    (item, index) => `${index + 1}. <b>${esc(item.name)}</b> · ${esc(item.location)}`,
+    (item, index) => `${index + 1}. <b>${esc(item.name)}</b> · ${esc(item.quantity ?? "q.tà n.d.")} · ${esc(LOCATION_LABEL[item.location] ?? item.location)} · <i>dal ${esc(formatDate(item.created_at))}</i>`,
   );
   const plainList = candidates.map(
-    (item, index) => `${index + 1}. ${item.name} · ${item.location}`,
+    (item, index) => `${index + 1}. ${describeCandidate(item)}`,
   );
 
   return {
@@ -409,6 +450,11 @@ type IntentResolution =
   | { kind: "ok"; pairs: Array<{ input: IntentItem; item: Item }>; missing: string[] }
   | { kind: "many"; query: string; candidates: Item[] };
 
+function explicitLocation(input: IntentItem): Location | null {
+  if (!input.location_explicit || !input.location) return null;
+  return db.normalizeLocation(input.location);
+}
+
 function resolveIntentItems(inputs: IntentItem[]): IntentResolution {
   const pairs: Array<{ input: IntentItem; item: Item }> = [];
   const missing: string[] = [];
@@ -418,7 +464,7 @@ function resolveIntentItems(inputs: IntentItem[]): IntentResolution {
       continue;
     }
 
-    const resolution = resolveItem(input.name);
+    const resolution = resolveItem(input.name, explicitLocation(input));
 
     if (resolution.kind === "none") {
       missing.push(input.name);
@@ -466,7 +512,7 @@ function consumptionHtml(result: db.ConsumeResult): string {
     case "unit-mismatch":
       return `⚠️ <b>${name}</b> è registrato come "${esc(result.item.quantity ?? "quantità non nota")}": indica la quantità con la stessa unità.`;
     case "needs-amount":
-      return `⚠️ <b>${name}</b>: quanto ne hai consumato? Indica il peso, es. "200g".`;
+      return `⚠️ <b>${name}</b>: quanto ne hai consumato? Rispondi con la quantità, es. "200g", "2" o "tutto".`;
   }
 }
 
@@ -481,11 +527,11 @@ function consumptionPlain(result: db.ConsumeResult): string {
     case "unit-mismatch":
       return `⚠️ ${name} è registrato come "${result.item.quantity ?? "quantità non nota"}": indica la quantità con la stessa unità.`;
     case "needs-amount":
-      return `⚠️ ${name}: quanto ne hai consumato? Indica il peso, es. "200g".`;
+      return `⚠️ ${name}: quanto ne hai consumato? Rispondi con la quantità, es. "200g", "2" o "tutto".`;
   }
 }
 
-async function handleIntent(text: string): Promise<Reply> {
+async function handleIntent(chatId: number | undefined, text: string): Promise<Reply> {
   const { intent, items, query, note, location } = await parseIntent(
     text,
     inventoryContext(),
@@ -494,19 +540,49 @@ async function handleIntent(text: string): Promise<Reply> {
 
   switch (intent) {
     case "add": {
-      const added = items
-        .filter((i) => i.name)
-        .map((i) => db.addItem({ name: i.name, quantity: i.quantity, location: i.location }));
-      if (added.length === 0) return { html: "Non ho capito cosa acquisire.", plain: "Non ho capito cosa acquisire." };
-      const htmlLines = added.map(
-        (i) => `➕ <b>${esc(i.name)}</b>${i.quantity ? ` · ${esc(i.quantity)}` : ""} · ${esc(i.location)}`,
-      );
-      const plainLines = added.map(
-        (i) => `➕ ${i.name}${i.quantity ? ` · ${i.quantity}` : ""} · ${i.location}`,
-      );
+      // La zona scritta nel messaggio vale per tutti gli item solo se l'LLM
+      // non ne ha già indicata una per ciascuno.
+      const textLocation = items.some((entry) => entry.location_explicit)
+        ? null
+        : locationFromText(text);
+      const html: string[] = [];
+      const plain: string[] = [];
+
+      for (const input of items.filter((entry) => entry.name)) {
+        const named = explicitLocation(input) ?? textLocation;
+        const place = named ?? guessLocation(input.name) ?? db.normalizeLocation(input.location);
+        const expires = input.expires_at ? parseExpiry(input.expires_at) : null;
+        const { item, action } = db.addItem({
+          name: input.name,
+          quantity: input.quantity,
+          location: place,
+          expires_at: expires,
+          op: input.op ?? "add",
+          locationExplicit: named !== null,
+        });
+
+        const sign = action === "updated" ? "✏️" : "➕";
+        const details = [
+          item.quantity,
+          LOCATION_LABEL[item.location] ?? item.location,
+          item.expires_at ? `scade il ${formatDate(item.expires_at)}` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        const suffix =
+          action === "merged" ? " · totale aggiornato" : action === "updated" ? " · corretto" : "";
+
+        html.push(`${sign} <b>${esc(item.name)}</b>${details ? ` · ${esc(details)}` : ""}${suffix}`);
+        plain.push(`${sign} ${item.name}${details ? ` · ${details}` : ""}${suffix}`);
+      }
+
+      if (html.length === 0) {
+        return { html: "Non ho capito cosa acquisire.", plain: "Non ho capito cosa acquisire." };
+      }
+
       return {
-        html: `<b>ACQUISIZIONE REGISTRATA:</b>\n${htmlLines.join("\n")}\n\nSpecimen inseriti in ${TERMS.inventory}. Il conto alla rovescia è iniziato.`,
-        plain: `ACQUISIZIONE REGISTRATA:\n${plainLines.join("\n")}\n\nSpecimen inseriti in ${TERMS.inventory}. Il conto alla rovescia è iniziato.`,
+        html: `<b>ACQUISIZIONE REGISTRATA:</b>\n${html.join("\n")}\n\nSpecimen inseriti in ${TERMS.inventory}. Il conto alla rovescia è iniziato.`,
+        plain: `ACQUISIZIONE REGISTRATA:\n${plain.join("\n")}\n\nSpecimen inseriti in ${TERMS.inventory}. Il conto alla rovescia è iniziato.`,
       };
     }
 
@@ -514,6 +590,15 @@ async function handleIntent(text: string): Promise<Reply> {
       const resolution = resolveIntentItems(items);
 
       if (resolution.kind === "many") {
+        if (chatId !== undefined) {
+          setPending(chatId, {
+            kind: "pick",
+            action: "open",
+            candidates: resolution.candidates,
+            query: resolution.query,
+            at: Date.now(),
+          });
+        }
         return ambiguityReply(resolution.query, "open", resolution.candidates);
       }
 
@@ -529,19 +614,22 @@ async function handleIntent(text: string): Promise<Reply> {
         const daysAgo = input.opened_days_ago ?? 0;
         const openedAt =
           daysAgo > 0 ? new Date(Date.now() - daysAgo * 86_400_000).toISOString() : null;
-        const opened = db.openItem(item.id, { shelfDays: input.shelf_days_after_open, openedAt });
-        const days = opened?.shelf_days_after_open;
+        const shelf = input.shelf_days_after_open ?? shelfDaysAfterOpen(item.name) ?? undefined;
+        const opened = db.openItem(item.id, { shelfDays: shelf, openedAt });
+
+        // Aperto, un prodotto da dispensa va in frigo (pesto, sughi, confetture...).
+        const moved =
+          opened && opened.location === "dispensa" && isFridgeAfterOpen(item.name)
+            ? db.moveItem(opened.id, "frigo")
+            : undefined;
+
+        const days = (moved ?? opened)?.shelf_days_after_open;
         const when = daysAgo > 0 ? ` (circa ${Math.round(daysAgo)} gg fa)` : "";
-        html.push(
-          days
-            ? `📖 <b>${esc(item.name)}</b> — apertura registrata${when}. Finestra di consumo stimata: ~${days} giorni.`
-            : `📖 <b>${esc(item.name)}</b> — apertura registrata${when}.`,
-        );
-        plain.push(
-          days
-            ? `📖 ${item.name} — apertura registrata${when}. Finestra di consumo stimata: ~${days} giorni.`
-            : `📖 ${item.name} — apertura registrata${when}.`,
-        );
+        const where = moved ? " Spostato in frigo." : "";
+        const window = days ? ` Finestra di consumo stimata: ~${days} giorni.` : "";
+
+        html.push(`📖 <b>${esc(item.name)}</b> — apertura registrata${when}.${window}${where}`);
+        plain.push(`📖 ${item.name} — apertura registrata${when}.${window}${where}`);
       }
 
       html.push("Il decadimento è stato avviato.");
@@ -552,8 +640,19 @@ async function handleIntent(text: string): Promise<Reply> {
 
     case "consume": {
       const resolution = resolveIntentItems(items);
+      const amount = items[0] ? consumeAmount(items[0], text) : "needs-amount";
 
       if (resolution.kind === "many") {
+        if (chatId !== undefined) {
+          setPending(chatId, {
+            kind: "pick",
+            action: "finish",
+            candidates: resolution.candidates,
+            amount,
+            query: resolution.query,
+            at: Date.now(),
+          });
+        }
         return ambiguityReply(resolution.query, "finish", resolution.candidates);
       }
 
@@ -563,6 +662,18 @@ async function handleIntent(text: string): Promise<Reply> {
       for (const { input, item } of resolution.pairs) {
         const outcome = db.consumeItem(item.id, consumeAmount(input, text));
         if (!outcome) continue;
+
+        if (outcome.status === "needs-amount" && chatId !== undefined) {
+          setPending(chatId, {
+            kind: "amount",
+            action: "consume",
+            itemId: outcome.item.id,
+            name: outcome.item.name,
+            question: `quanto ne hai consumato di ${outcome.item.name}?`,
+            at: Date.now(),
+          });
+        }
+
         html.push(consumptionHtml(outcome));
         plain.push(consumptionPlain(outcome));
       }
@@ -571,9 +682,26 @@ async function handleIntent(text: string): Promise<Reply> {
     }
 
     case "remove": {
+      const bulk =
+        items.some((entry) => /^(tutto|tutti|tutta|tutte|tutto quanto|tutto il resto)$/i.test(entry.name.trim())) ||
+        /\b(svuota|rimuovi (?:tutto|tutti)|cancella (?:tutto|tutti)|azzera)\b/i.test(text);
+
+      if (bulk) {
+        return wipeReply(locationFromText(text), "remove");
+      }
+
       const resolution = resolveIntentItems(items);
 
       if (resolution.kind === "many") {
+        if (chatId !== undefined) {
+          setPending(chatId, {
+            kind: "pick",
+            action: "remove",
+            candidates: resolution.candidates,
+            query: resolution.query,
+            at: Date.now(),
+          });
+        }
         return ambiguityReply(resolution.query, "remove", resolution.candidates);
       }
 
@@ -584,6 +712,49 @@ async function handleIntent(text: string): Promise<Reply> {
         db.removeItem(item.id);
         html.push(`🗑️ <b>${esc(item.name)}</b> smaltito dai ${TERMS.inventory}.`);
         plain.push(`🗑️ ${item.name} smaltito dai ${TERMS.inventory}.`);
+      }
+
+      return { html: html.join("\n"), plain: plain.join("\n") };
+    }
+
+    case "move": {
+      const destination = location ?? locationFromText(query) ?? locationFromText(text);
+
+      if (!destination) {
+        return {
+          html: "Dove lo sposto? Indica <b>frigo</b>, <b>freezer</b> o <b>dispensa</b>.",
+          plain: "Dove lo sposto? Indica frigo, freezer o dispensa.",
+        };
+      }
+
+      const resolution = resolveIntentItems(items);
+
+      if (resolution.kind === "many") {
+        if (chatId !== undefined) {
+          setPending(chatId, {
+            kind: "pick",
+            action: "move",
+            candidates: resolution.candidates,
+            location: destination,
+            query: resolution.query,
+            at: Date.now(),
+          });
+        }
+        return ambiguityReply(resolution.query, "move", resolution.candidates);
+      }
+
+      const html: string[] = resolution.missing.map((missing) => `⚠️ "${esc(missing)}" non presente.`);
+      const plain: string[] = resolution.missing.map((missing) => `⚠️ "${missing}" non presente.`);
+      const label = LOCATION_LABEL[destination] ?? destination;
+
+      for (const { item } of resolution.pairs) {
+        db.moveItem(item.id, destination);
+        html.push(`📦 <b>${esc(item.name)}</b> — spostato in ${label}.`);
+        plain.push(`📦 ${item.name} — spostato in ${label}.`);
+      }
+
+      if (html.length === 0) {
+        return { html: "Non ho capito cosa spostare.", plain: "Non ho capito cosa spostare." };
       }
 
       return { html: html.join("\n"), plain: plain.join("\n") };
@@ -630,6 +801,15 @@ async function downloadTelegramFile(ctx: Context, fileId: string): Promise<Buffe
   return Buffer.from(await res.arrayBuffer());
 }
 
+function addReceiptItem(item: { name: string; quantity: string | null; location: string | null }): void {
+  db.addItem({
+    name: item.name,
+    quantity: item.quantity,
+    location: guessLocation(item.name) ?? item.location ?? "dispensa",
+    locationExplicit: false,
+  });
+}
+
 async function applyReceiptItems(ctx: Context, items: ReceiptItem[]): Promise<void> {
   if (items.length === 0) {
     await ctx.reply(
@@ -646,7 +826,7 @@ async function applyReceiptItems(ctx: Context, items: ReceiptItem[]): Promise<vo
 
   if (confident.length > 0) {
     for (const it of confident) {
-      db.addItem({ name: it.name, quantity: it.quantity, location: it.location });
+      addReceiptItem(it);
     }
     html.push(`<b>ACQUISIZIONE REGISTRATA</b> — ${confident.length} unità:`);
     for (const it of confident) {
@@ -725,7 +905,7 @@ function applyReceiptFollowup(fu: ReceiptFollowup, pending: ReceiptItem[]): Repl
 
   if (fu.action === "confirm_all") {
     for (const it of pending) {
-      db.addItem({ name: it.name, quantity: it.quantity, location: it.location });
+      addReceiptItem(it);
     }
     html.push(`<b>${pending.length} ARTICOLI CONFERMATI</b> e registrati in ${TERMS.inventory}.`);
     plain.push(`${pending.length} ARTICOLI CONFERMATI e registrati.`);
@@ -740,14 +920,14 @@ function applyReceiptFollowup(fu: ReceiptFollowup, pending: ReceiptItem[]): Repl
       if (fu.discarded.includes(idx)) continue;
       const correction = fu.corrections.find((c) => c.index === idx);
       if (correction && correction.name) {
-        db.addItem({ name: correction.name, quantity: correction.quantity, location: correction.location });
+        addReceiptItem(correction);
         html.push(
           `➕ <b>${esc(correction.name)}</b>${correction.quantity ? ` · ${esc(correction.quantity)}` : ""} · ${esc(correction.location ?? "dispensa")}`,
         );
         plain.push(`➕ ${correction.name}`);
       } else if (fu.confirmed.includes(idx)) {
         const it = pending[i];
-        db.addItem({ name: it.name, quantity: it.quantity, location: it.location });
+        addReceiptItem(it);
         html.push(
           `➕ <b>${esc(it.name)}</b>${it.quantity ? ` · ${esc(it.quantity)}` : ""} · ${esc(it.location ?? "dispensa")}`,
         );
@@ -762,6 +942,93 @@ function applyReceiptFollowup(fu: ReceiptFollowup, pending: ReceiptItem[]): Repl
   }
 
   return { html: html.join("\n"), plain: plain.join("\n") };
+}
+
+function wipeReply(scope: Location | null, source: "command" | "remove" = "command"): Reply {
+  const target = scope ?? "all";
+  const label = scope ? LOCATION_LABEL[scope] : "TUTTO L'INVENTARIO";
+  const intro =
+    source === "remove"
+      ? `⚠️ <b>AZZERAMENTO DI INVENTARIO</b>\n\nStai chiedendo di rimuovere <b>${label}</b>. L'operazione non è reversibile.`
+      : `⚠️ <b>SVUOTAMENTO</b>\n\nSto per rimuovere <b>${label}</b>. Confermi?`;
+
+  return {
+    html: `${intro}\n\n<i>Per azzerare anche la memoria e le osservazioni usa /reset.</i>`,
+    plain: `${source === "remove" ? "AZZERAMENTO DI INVENTARIO" : "SVUOTAMENTO"}: rimuovere ${label}? Conferma.`,
+    replyMarkup: new InlineKeyboard()
+      .text("🗑️ Confermo", `wipe:confirm:${target}`)
+      .text("Annulla", "wipe:cancel"),
+  };
+}
+
+function wipeApply(scope: Location | "all"): Reply {
+  const removed = db.removeAll(scope);
+  const label = scope === "all" ? "TUTTO L'INVENTARIO" : (LOCATION_LABEL[scope] ?? scope);
+
+  return {
+    html: `🗑️ <b>${esc(label)}</b> svuotato. Unità rimosse: <b>${removed}</b>.`,
+    plain: `${label} svuotato. Unità rimosse: ${removed}.`,
+  };
+}
+
+function runPickedAction(
+  chatId: number | undefined,
+  action: "open" | "finish" | "remove" | "move",
+  item: Item,
+  amount: ConsumptionAmount = "needs-amount",
+  location?: Location,
+): Reply {
+  if (action === "open") {
+    const shelf = shelfDaysAfterOpen(item.name) ?? undefined;
+    let opened = db.openItem(item.id, { shelfDays: shelf });
+    let moved = false;
+
+    if (opened && opened.location === "dispensa" && isFridgeAfterOpen(item.name)) {
+      opened = db.moveItem(opened.id, "frigo");
+      moved = true;
+    }
+
+    const days = opened?.shelf_days_after_open;
+    const window = days ? ` Finestra di consumo stimata: ~${days} giorni.` : "";
+    const where = moved ? " Spostato in frigo." : "";
+    return {
+      html: `📖 <b>${esc(item.name)}</b> — apertura registrata.${window}${where}`,
+      plain: `📖 ${item.name} — apertura registrata.${window}${where}`,
+    };
+  }
+
+  if (action === "finish") {
+    const outcome = db.consumeItem(item.id, amount);
+    if (!outcome) return { html: "Unità non trovata.", plain: "Unità non trovata." };
+
+    if (outcome.status === "needs-amount" && chatId !== undefined) {
+      setPending(chatId, {
+        kind: "amount",
+        action: "consume",
+        itemId: item.id,
+        name: item.name,
+        question: `quanto ne hai consumato di ${item.name}?`,
+        at: Date.now(),
+      });
+    }
+
+    return { html: consumptionHtml(outcome), plain: consumptionPlain(outcome) };
+  }
+
+  if (action === "remove") {
+    db.removeItem(item.id);
+    return {
+      html: `🗑️ <b>${esc(item.name)}</b> smaltito dai ${TERMS.inventory}.`,
+      plain: `🗑️ ${item.name} smaltito dai ${TERMS.inventory}.`,
+    };
+  }
+
+  const target = location ?? item.location;
+  db.moveItem(item.id, target);
+  return {
+    html: `📦 <b>${esc(item.name)}</b> — spostato in ${esc(LOCATION_LABEL[target] ?? target)}.`,
+    plain: `📦 ${item.name} — spostato in ${LOCATION_LABEL[target] ?? target}.`,
+  };
 }
 
 bot.command("start", async (ctx) => {
@@ -805,6 +1072,7 @@ function helpHtml(): string {
     "<code>/apri &lt;nome&gt;</code> — registra l'apertura di una confezione",
     `<code>/finisci &lt;nome&gt;</code> — registra il consumo di una unità (a zero archivia)`,
     "<code>/elimina &lt;nome&gt;</code> — smaltimento specimen",
+    "<code>/svuota [zona]</code> — rimuove tutta la zona (chiede conferma)",
     `<code>/memoria</code> — ${TERMS.memory} (ultimi eventi)`,
     `<code>/nota &lt;testo&gt;</code> — aggiungi una ${TERMS.observations} da ricordare`,
     `<code>/osservazioni</code> — elenca le ${TERMS.observations}`,
@@ -815,6 +1083,8 @@ function helpHtml(): string {
     "",
     "Oppure parlami in modo naturale (anche le preferenze: \"il cavolfiore mi fa schifo\").",
     "Le quantità si aggiornano: \"ho comprato 3 kinder brioss\", \"ne ho mangiata una\", \"ho usato 200g di farina\".",
+    "Se ti sbagli, correggi: \"la margarina sono 250 grammi\" sostituisce la quantità, non la duplica.",
+    "Gli spostamenti sono espliciti: \"sposta il pesto in frigo\". Il pesto aperto ci finisce da solo.",
     "Puoi anche mandare un vocale: lo trascrivo e lo tratto come un messaggio.",
   ].join("\n");
 }
@@ -864,6 +1134,7 @@ bot.command("status", async (ctx) => {
       : "<code>ultimo evento</code> —",
     `<code>ultimo backup</code> ${latestBackup() ?? "—"}`,
     `<code>digest</code> ${config.digestHour}:00 (${esc(config.timezone)})`,
+    ...(dedupe.merged > 0 ? [`<code>deduplica</code> ${dedupe.merged} righe unite all'avvio`] : []),
   ];
   await ctx.reply(lines.join("\n"), { parse_mode: "HTML" });
 });
@@ -1016,10 +1287,8 @@ bot.command("apri", async (ctx) => {
     return;
   }
 
-  db.openItem(resolution.item.id);
-  await ctx.reply(`📖 <b>${esc(resolution.item.name)}</b> — apertura registrata.`, {
-    parse_mode: "HTML",
-  });
+  const reply = runPickedAction(ctx.chat?.id, "open", resolution.item);
+  await ctx.reply(reply.html, { parse_mode: "HTML" });
 });
 
 bot.command(["finisci", "consuma"], async (ctx) => {
@@ -1047,10 +1316,8 @@ bot.command(["finisci", "consuma"], async (ctx) => {
     return;
   }
 
-  const outcome = db.consumeItem(resolution.item.id);
-  await ctx.reply(outcome ? consumptionHtml(outcome) : "Unità non trovata.", {
-    parse_mode: "HTML",
-  });
+  const reply = runPickedAction(ctx.chat?.id, "finish", resolution.item);
+  await ctx.reply(reply.html, { parse_mode: "HTML" });
 });
 
 bot.command("elimina", async (ctx) => {
@@ -1076,11 +1343,84 @@ bot.command("elimina", async (ctx) => {
     return;
   }
 
-  db.removeItem(resolution.item.id);
-  await ctx.reply(`🗑️ <b>${esc(resolution.item.name)}</b> smaltito dai ${TERMS.inventory}.`, {
+  const reply = runPickedAction(ctx.chat?.id, "remove", resolution.item);
+  await ctx.reply(reply.html, { parse_mode: "HTML" });
+});
+
+bot.command("svuota", async (ctx) => {
+  const scope = locationFromText((ctx.match ?? "").trim());
+  const reply = wipeReply(scope);
+  await ctx.reply(reply.html, {
     parse_mode: "HTML",
+    ...(reply.replyMarkup ? { reply_markup: reply.replyMarkup } : {}),
   });
 });
+
+async function handlePendingReply(ctx: Context, text: string): Promise<boolean> {
+  const chatId = ctx.chat?.id;
+  if (chatId === undefined) return false;
+
+  const pending = getPending(chatId);
+  if (!pending) return false;
+
+  if (isCancelReply(text)) {
+    clearPending(chatId);
+    const reply = {
+      html: "Operazione annullata. Nulla è stato registrato.",
+      plain: "Operazione annullata. Nulla è stato registrato.",
+    };
+    remember("assistant", reply.plain);
+    await ctx.reply(reply.html, { parse_mode: "HTML" });
+    return true;
+  }
+
+  if (pending.kind === "amount") {
+    const amount = parseAmountReply(text);
+
+    if (amount) {
+      clearPending(chatId);
+      const outcome = db.consumeItem(pending.itemId, amount);
+      const reply = outcome
+        ? { html: consumptionHtml(outcome), plain: consumptionPlain(outcome) }
+        : { html: "Unità non trovata.", plain: "Unità non trovata." };
+      remember("assistant", reply.plain);
+      await ctx.reply(reply.html, { parse_mode: "HTML" });
+      return true;
+    }
+
+    // Risposta breve e incomprensibile: chiedi di nuovo senza perdere il contesto.
+    if (text.trim().length <= 24) {
+      const reply = {
+        html: `⚠️ Non ho capito la quantità di <b>${esc(pending.name)}</b>. Rispondi con un numero e un'unità (es. <b>83g</b>, <b>0,5 l</b>, <b>2</b>) o <b>tutto</b>.`,
+        plain: `Non ho capito la quantità di ${pending.name}. Rispondi con numero e unità, oppure "tutto".`,
+      };
+      remember("assistant", reply.plain);
+      await ctx.reply(reply.html, { parse_mode: "HTML" });
+      return true;
+    }
+
+    clearPending(chatId);
+    return false;
+  }
+
+  if (pending.kind === "pick") {
+    const index = parsePickReply(text, pending.candidates.length);
+
+    if (index) {
+      clearPending(chatId);
+      const item = pending.candidates[index - 1];
+      const reply = runPickedAction(chatId, pending.action, item, pending.amount, pending.location);
+      remember("assistant", reply.plain);
+      await ctx.reply(reply.html, { parse_mode: "HTML" });
+      return true;
+    }
+
+    // Non è una scelta: il messaggio prosegue nel flusso normale.
+    clearPending(chatId);
+  }
+
+  return false;
+}
 
 async function handleUserText(ctx: Context, text: string): Promise<void> {
   remember("user", text);
@@ -1098,7 +1438,10 @@ async function handleUserText(ctx: Context, text: string): Promise<void> {
     }
   }
 
-  const reply = await withTyping(ctx, () => handleIntent(text));
+  // Quantità o scelta rimasta in sospeso: la rispondi qui, senza rifare tutto.
+  if (await handlePendingReply(ctx, text)) return;
+
+  const reply = await withTyping(ctx, () => handleIntent(chatId, text));
   remember("assistant", reply.plain);
   await ctx.reply(reply.html, {
     parse_mode: "HTML",
@@ -1123,6 +1466,21 @@ bot.on("message:text", async (ctx) => {
     await handleUserText(ctx, ctx.message.text);
   } catch (err) {
     error("Errore nella gestione del messaggio:", err);
+
+    if (err instanceof LlmError) {
+      log(`LLM non disponibile (status ${err.status ?? "n/d"}, retryable ${err.retryable})`);
+      // Nessuna modifica parziale: l'intento non è stato applicato.
+      await ctx.reply(
+        [
+          "<b>CANALE DI ELABORAZIONE NON DISPONIBILE.</b>",
+          "Il modello non ha risposto dopo i tentativi previsti: il messaggio <b>non</b> è stato applicato all'inventario.",
+          "Rimandalo tra qualche istante.",
+        ].join("\n"),
+        { parse_mode: "HTML" },
+      );
+      return;
+    }
+
     await ctx.reply("<b>ERRORE DI TRASMISSIONE.</b> Riprova.", { parse_mode: "HTML" });
   }
 });
@@ -1220,7 +1578,7 @@ bot.callbackQuery(/^receipt:(confirm_all|discard_all)$/, async (ctx) => {
   if (ctx.match[1] === "confirm_all") {
     pendingReceipts.delete(chatId!);
     for (const it of pending) {
-      db.addItem({ name: it.name, quantity: it.quantity, location: it.location });
+      addReceiptItem(it);
     }
     const lines = pending
       .map(
@@ -1295,8 +1653,24 @@ bot.callbackQuery("quick:help", async (ctx) => {
   await ctx.reply(helpHtml(), { parse_mode: "HTML" });
 });
 
+bot.callbackQuery(/^wipe:confirm:(all|frigo|freezer|dispensa)$/, async (ctx) => {
+  const scope = ctx.match[1] === "all" ? "all" : (ctx.match[1] as Location);
+  const reply = wipeApply(scope);
+  await ctx.answerCallbackQuery({ text: "Inventario svuotato." });
+  await ctx.editMessageText(reply.html, { parse_mode: "HTML" }).catch(async () => {
+    await ctx.reply(reply.html, { parse_mode: "HTML" });
+  });
+});
+
+bot.callbackQuery("wipe:cancel", async (ctx) => {
+  await ctx.answerCallbackQuery({ text: "Operazione annullata." });
+  await ctx
+    .editMessageText("Svuotamento annullato. Nulla è stato rimosso.", { parse_mode: "HTML" })
+    .catch(() => {});
+});
+
 bot.callbackQuery(/^item:(finish|open):(\d+)$/, async (ctx) => {
-  const action = ctx.match[1];
+  const action = ctx.match[1] as "finish" | "open";
   const id = Number(ctx.match[2]);
   const item = db.getItem(id);
   if (!item) {
@@ -1304,22 +1678,9 @@ bot.callbackQuery(/^item:(finish|open):(\d+)$/, async (ctx) => {
     return;
   }
 
-  if (action === "finish") {
-    const outcome = db.consumeItem(id);
-    const text = !outcome
-      ? "Unità non trovata."
-      : outcome.status === "updated"
-        ? `${item.name}: ne restano ${outcome.remaining}.`
-        : outcome.status === "removed"
-          ? `${item.name} archiviato.`
-          : outcome.status === "needs-amount"
-            ? `${item.name}: indica quanto ne hai usato.`
-            : `${item.name}: unità non compatibile.`;
-    await ctx.answerCallbackQuery({ text });
-  } else {
-    db.openItem(id);
-    await ctx.answerCallbackQuery({ text: `${item.name} segnato come aperto.` });
-  }
+  const reply = runPickedAction(ctx.chat?.id, action, item);
+  const summary = reply.plain.split("\n")[0] ?? item.name;
+  await ctx.answerCallbackQuery({ text: summary.slice(0, 190) });
 
   const items = db.listItems();
   await ctx
@@ -1330,8 +1691,8 @@ bot.callbackQuery(/^item:(finish|open):(\d+)$/, async (ctx) => {
     .catch(() => {});
 });
 
-bot.callbackQuery(/^pick:(open|finish|remove):(\d+)$/, async (ctx) => {
-  const action = ctx.match[1];
+bot.callbackQuery(/^pick:(open|finish|remove|move):(\d+)$/, async (ctx) => {
+  const action = ctx.match[1] as "open" | "finish" | "remove" | "move";
   const id = Number(ctx.match[2]);
   const item = db.getItem(id);
   if (!item) {
@@ -1340,21 +1701,17 @@ bot.callbackQuery(/^pick:(open|finish|remove):(\d+)$/, async (ctx) => {
     return;
   }
 
-  let text: string;
+  const chatId = ctx.chat?.id;
+  const pending = chatId !== undefined ? getPending(chatId) : undefined;
+  const amount = pending?.kind === "pick" ? pending.amount : undefined;
+  const location = pending?.kind === "pick" ? pending.location : undefined;
 
-  if (action === "open") {
-    db.openItem(id);
-    text = `📖 <b>${esc(item.name)}</b> — apertura registrata.`;
-  } else if (action === "finish") {
-    const outcome = db.consumeItem(id);
-    text = outcome ? consumptionHtml(outcome) : "Unità non trovata.";
-  } else {
-    db.removeItem(id);
-    text = `🗑️ <b>${esc(item.name)}</b> smaltito dai ${TERMS.inventory}.`;
-  }
+  if (chatId !== undefined) clearPending(chatId);
+
+  const reply = runPickedAction(chatId, action, item, amount, location);
 
   await ctx.answerCallbackQuery({ text: `${item.name}: operazione registrata.` });
-  await ctx.editMessageText(text, { parse_mode: "HTML" }).catch(() => {});
+  await ctx.editMessageText(reply.html, { parse_mode: "HTML" }).catch(() => {});
 });
 
 function localDateTime(date: Date): { dateKey: string; hour: number } {
@@ -1451,6 +1808,7 @@ async function configureBotProfile(): Promise<void> {
       { command: "apri", description: "Segna una confezione come aperta" },
       { command: "finisci", description: "Registra un consumo (pezzi o peso)" },
       { command: "elimina", description: "Smaltisci un alimento" },
+      { command: "svuota", description: "Rimuovi tutto o una zona (con conferma)" },
       { command: "memoria", description: "Ultimi eventi" },
       { command: "nota", description: "Aggiungi una nota o preferenza" },
       { command: "osservazioni", description: "Elenca le note salvate" },

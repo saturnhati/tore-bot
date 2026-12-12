@@ -85,12 +85,40 @@ function tokenize(text: string): string[] {
     .filter((token) => token !== "" && !STOPWORDS.has(token));
 }
 
-function stem(token: string): string {
+/**
+ * Riduce una parola alla sua radice grezza: "carote" e "carota" diventano "carot".
+ *
+ * @param token Parola già normalizzata.
+ * @returns Radice della parola (le parole di 3 lettere o con cifre restano intatte).
+ */
+export function stem(token: string): string {
   if (token.length <= 3 || /\d/.test(token)) {
     return token;
   }
 
   return token.replace(/[aeiou]+$/, "");
+}
+
+/**
+ * Chiave di confronto dei nomi: ignora accenti, maiuscole e plurali.
+ *
+ * @param name Nome dell'alimento.
+ * @returns Chiave usata per capire se due nomi indicano lo stesso alimento.
+ */
+export function nameKey(name: string): string {
+  return tokenize(name).map(stem).join(" ");
+}
+
+/**
+ * Verifica se due nomi indicano lo stesso alimento (singolare/plurale inclusi).
+ *
+ * @param a Primo nome.
+ * @param b Secondo nome.
+ * @returns true se le chiavi coincidono.
+ */
+export function sameName(a: string, b: string): boolean {
+  const keyA = nameKey(a);
+  return keyA !== "" && keyA === nameKey(b);
 }
 
 function editDistanceAtMost(a: string, b: string, max: number): boolean {

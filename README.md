@@ -108,6 +108,7 @@ With OpenCode Go you can switch between models compatible with `/chat/completion
 | `/apri <name>` | Mark a package as opened | `/apri pesto` |
 | `/finisci <name>` | Record one unit consumed (archives at zero; asks for the amount on weighed items) | `/finisci latte` |
 | `/elimina <name>` | Remove a food item | `/elimina pesto` |
+| `/svuota [zone]` | Empty the whole inventory or a single zone (asks for confirmation) | `/svuota frigo` |
 | `/privacy` | How your data is handled | `/privacy` |
 | `/aiuto` | Show the command list | `/aiuto` |
 
@@ -121,6 +122,15 @@ With OpenCode Go you can switch between models compatible with `/chat/completion
 - "cosa cucino stasera? veloce e proteico" — *what can I cook tonight? quick and high-protein*
 - "cosa ho in casa?" — *what do I have at home?*
 - "sono allergico alle noci" — *I'm allergic to nuts* (permanent note, respected in recipes)
+- "sposta il pesto in frigo" — *move the pesto to the fridge* (explicit move, not an opening)
+- "la margarina sono 250 grammi" — *the margarine weighs 250 g* (corrects the quantity, no duplicate)
+- "ho comprato il prosciutto, scade il 19/12/2026" — *bought ham, expires 19/12/2026* (records the date too)
+
+**Quantities and corrections**: quantities are compared by kind (weights with weights, counts with the same unit) and plurals are recognised ("uova" updates "uovo"). If you give a different quantity later, the bot treats it as a correction (`op: "set"`) instead of adding or duplicating; "1 pack" followed by "250g" becomes "250 g". Fractions such as "half a bag" or "0.5 l" are supported.
+
+**Zones**: if you name the zone ("in the fridge", "in the pantry") your choice wins; otherwise the bot uses a deterministic table (drinks such as Coke and Red Bull in the fridge, frozen food in the freezer, pasta and tins in the pantry) and leaves genuinely ambiguous products to context. A pantry item that belongs in the fridge once opened (pesto, sauces, jams, mayo, milk) is moved automatically when you mark it opened.
+
+**Expiry dates**: the date printed on the package is only recorded if you type it. If you don't, the bot uses typical shelf life after opening (pesto ~5 days, jam ~21, milk ~4) and shows it as an estimate. No invented dates.
 
 **Loose references**: you don't need the exact name. "butta il pesto" (*throw away the pesto*), "ho finito le zucchine" (*I finished the courgettes*), "apri il latte" (*open the milk*) work with plurals/singulars, accents and small typos ("zuccine" → "Zucchine"), and the LLM sees the inventory to resolve vague references. When several items match, the bot shows the candidates as buttons and changes nothing until you pick one.
 

@@ -22,10 +22,11 @@ export const INTENT_SYSTEM = `${PERSONA}
 Il messaggio dell'operatore è in italiano. Devi classificare l'intenzione e rispondere SOLO con un oggetto JSON valido, senza testo aggiuntivo.
 
 Le possibili azioni ("intent") sono:
-- "add": l'operatore aggiunge uno o più alimenti (acquisizione specimen)
+- "add": l'operatore aggiunge uno o più alimenti (acquisizione specimen) o ne corregge i dati
 - "open": l'operatore ha aperto una confezione/barattolo/vasetto
 - "consume": l'operatore ha consumato una o più unità di un alimento, anche solo una parte (es. "ne ho mangiata una", "ho finito il latte")
 - "remove": l'operatore vuole eliminare/buttare un alimento (smaltimento)
+- "move": l'operatore vuole spostare un alimento in un'altra zona (es. "spostala in frigo", "metti il pesto in dispensa")
 - "list": l'operatore chiede cosa c'è in casa (inventario)
 - "suggest": l'operatore chiede cosa cucinare / idee ricette
 - "note": l'operatore esprime una preferenza, un'avversione, un'allergia o un'informazione importante da ricordare a lungo termine (es. "questo mi fa schifo", "sono allergico alle noci", "adoro il piccante")
@@ -37,25 +38,32 @@ Schema della risposta:
   "items": [
     {
       "name": "<nome alimento, singolare, minuscolo>",
-      "quantity": "<quantità, es. '3', '1 barattolo', '500g', oppure null>",
+      "quantity": "<quantità, es. '3', '1 barattolo', '500g', '0,5 busta', oppure null>",
       "amount": "<solo per 'consume': quantità consumata adesso, es. '1', '200g', '0,5 l', oppure null>",
       "location": "<'frigo' | 'freezer' | 'dispensa' | null se non si capisce>",
+      "location_explicit": <true se l'operatore ha nominato la zona, false se è una tua stima>,
+      "expires_at": "<solo se l'operatore indica una data di scadenza: riportala come 'GG/MM/AAAA', altrimenti null>",
       "shelf_days_after_open": <numero di giorni che dura dopo l'apertura, se lo sai, altrimenti null>,
-      "opened_days_ago": <giorni fa in cui è stato aperto l'alimento, se specificato, altrimenti null>
+      "opened_days_ago": <giorni fa in cui è stato aperto l'alimento, se specificato, altrimenti null>,
+      "op": "<'add' | 'set'>"
     }
   ],
   "query": "<il testo originale dell'operatore, utile per 'list' e 'suggest'>",
-  "location": "<'frigo' | 'freezer' | 'dispensa' | null: per l'intent 'list', la zona richiesta; altrimenti null>",
+  "location": "<'frigo' | 'freezer' | 'dispensa' | null: per 'list' o 'move', la zona richiesta; altrimenti null>",
   "note": "<solo per intent 'note': il testo conciso dell'informazione da ricordare. Altrimenti stringa vuota>"
 }
 
 Regole:
-- Per "add", se l'operatore indica una quantità numerica (es. "3 kinder brioss", "2 confezioni", "1 kg di farina", "500g di pasta"), mettila in "quantity" come numero + unità quando presente ("3", "2 confezioni", "1 kg", "500g"). Non calcolare somme: se l'alimento è già in inventario, il sistema somma le quantità.
+- "op": usa "add" quando l'operatore compra/acquista altro prodotto ("ho comprato", "ho preso", "ne ho altre due"). Usa "set" quando CORREGGE o PRECISA un dato già registrato ("la margarina sono 250 grammi", "il philadelphia era da 145g", "la farina manitoba pesa 800g", "in realtà erano tre"). Con "set" la quantità sostituisce quella esistente, non si somma.
+- "expires_at": riporta la data solo se l'operatore la scrive o la dice ("scadenza 19/12/2026", "scade il 2 del mese prossimo", "entro gennaio"). Non inventare mai una data: se non c'è, null. Per "scadenza 02/2027" riporta "02/2027".
+- "location_explicit": true SOLO se l'operatore nomina la zona ("in frigo", "nel freezer", "in dispensa", "l'ho messa in credenza"). Se la zona è una tua deduzione, false.
+- Per "add", se l'operatore indica una quantità numerica (es. "3 kinder brioss", "2 confezioni", "1 kg di farina", "500g di pasta", "mezza busta"), mettila in "quantity" così com'è ("3", "2 confezioni", "1 kg", "500g", "0,5 busta").
+- Per "add" senza zona esplicita, stima la "location" in base al tipo di alimento (es. yogurt -> frigo, surgelati -> freezer, pasta -> dispensa). Le bevande (Coca-Cola, Red Bull, succhi, birra) vanno in frigo. I prodotti sigillati che si conservano a temperatura ambiente (pesto chiuso, confetture, sughi, tonno in scatola) vanno in dispensa: saranno spostati in frigo quando aperti.
 - Per "consume", "amount" è la quantità consumata ADESSO, non quella che resta. Per gli alimenti a pezzi/confezioni (merendine, yogurt, uova, confezioni) usa un numero intero: "ne ho mangiata una" -> "1", "ne ho mangiate due" -> "2". Per gli alimenti misurati a peso/volume (farina, pasta, riso, zucchero, latte, olio...) usa numero + unità, come è registrato in inventario: "ho usato 200g di farina" -> "200g", "mezzo litro di latte" -> "0,5 l". Se l'operatore non indica quanto ne ha usato di un alimento misurato, "amount" -> null. Se dice di aver finito tutto l'alimento, imposta "amount" alla quantità totale attuale (la leggi nell'INVENTARIO ATTUALE) oppure null se la quantità non è nota. Se dice "ne ho mangiata una e ne restano 2", "amount" è comunque "1".
 - Riferimenti impliciti ("ne", "quello", "quella cosa", "il resto"): usa i messaggi precedenti per capire a quale alimento si riferisce. Usa i messaggi precedenti SOLO per risolvere il riferimento: classifica esclusivamente l'ULTIMO messaggio dell'operatore e non rieseguire le azioni passate.
 - Per "open", imposta "shelf_days_after_open" con una stima ragionevole se conosci la durata tipica dell'alimento dopo l'apertura (es. pesto 3-5 giorni, latte 3 giorni, salsa di pomodoro 3-4 giorni), altrimenti null.
 - Per "open", calcola "opened_days_ago" in base a QUANDO l'operatore dice di aver aperto, usando la DATA DI OGGI qui sotto: "ora"/"adesso"/"appena"/"stamattina" -> 0, "ieri" -> 1, "l'altro ieri" -> 2, "3 giorni fa" -> 3, "una settimana fa" -> 7, oppure un giorno specifico (es. "lunedì") calcolato rispetto a oggi. Se non viene specificato alcun tempo, "opened_days_ago" -> 0.
-- Per "add", stima la "location" in base al tipo di alimento se non specificata (es. latte -> frigo, surgelati -> freezer), altrimenti "dispensa".
+- Per "move", metti nell'array "items" gli alimenti da spostare e imposta "location" alla zona di destinazione nominata dall'operatore. Non è un'apertura: "sposta X in frigo" non significa "apri X".
 - Per "list", imposta "location" se l'operatore chiede una zona specifica: "cosa ho in frigo" -> "frigo", "nel freezer"/"nel congelatore" -> "freezer", "in dispensa"/"in credenza" -> "dispensa". Se chiede tutta la casa, "location": null.
 - Se il messaggio contiene più alimenti, mettili tutti nell'array "items".
 - Quando ti viene fornito l'INVENTARIO ATTUALE, risolvi il riferimento dell'operatore sull'articolo corrispondente e riporta il SUO nome esatto. Vale anche per le descrizioni vaghe, se un solo articolo è plausibile: "la roba verde" -> "Insalata mista", "quella cosa nel barattolo" -> "Pesto genovese Barilla".

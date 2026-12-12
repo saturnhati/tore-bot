@@ -1,5 +1,8 @@
 export type Location = "frigo" | "freezer" | "dispensa";
 
+/** "add" = nuovo acquisto (somma), "set" = correzione di un dato sbagliato. */
+export type ItemOp = "add" | "set";
+
 export interface Item {
   id: number;
   name: string;
@@ -12,7 +15,7 @@ export interface Item {
   created_at: string;
 }
 
-export type EventType = "bought" | "opened" | "consumed" | "removed";
+export type EventType = "bought" | "opened" | "consumed" | "removed" | "moved";
 
 export interface InventoryEvent {
   id: number;
@@ -27,6 +30,7 @@ export type IntentName =
   | "open"
   | "consume"
   | "remove"
+  | "move"
   | "list"
   | "suggest"
   | "note"
@@ -37,8 +41,13 @@ export interface IntentItem {
   quantity?: string | null;
   amount?: string | null;
   location?: string | null;
+  /** true se l'operatore ha nominato la zona, false se è una stima. */
+  location_explicit?: boolean | null;
   shelf_days_after_open?: number | null;
   opened_days_ago?: number | null;
+  /** Data di scadenza scritta sulla confezione, in qualsiasi formato. */
+  expires_at?: string | null;
+  op?: ItemOp | null;
 }
 
 export interface Intent {

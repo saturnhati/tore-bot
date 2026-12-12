@@ -37,6 +37,35 @@ interface MeasureUnitInfo {
   factor: number;
 }
 
+/** Parole-numero accettate ("due confezioni", "una busta"). */
+const NUMBER_WORDS: Record<string, number> = {
+  un: 1,
+  uno: 1,
+  una: 1,
+  due: 2,
+  tre: 3,
+  quattro: 4,
+  cinque: 5,
+  sei: 6,
+  sette: 7,
+  otto: 8,
+  nove: 9,
+  dieci: 10,
+  undici: 11,
+  dodici: 12,
+};
+
+/** Frazioni testuali ("mezza busta", "un quarto di barattolo"). */
+const FRACTION_WORDS: Record<string, number> = {
+  mezzo: 0.5,
+  mezza: 0.5,
+  meta: 0.5,
+  quarto: 0.25,
+  quarta: 0.25,
+  terzo: 1 / 3,
+  terza: 1 / 3,
+};
+
 /**
  * Unità di misura riconosciute, con fattore di conversione verso g/ml.
  */
@@ -126,11 +155,16 @@ function parseNumber(value: string): number {
   return Number.parseFloat(value.replace(",", "."));
 }
 
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 /**
  * Trasforma una quantità testuale in un conteggio o in una misura.
  *
- * Riconosce "3", "2 confezioni", "1 barattolo", "500g", "1,5 kg", "1lt".
- * Restituisce null per quantità non numeriche ("mezzo") o ambigue ("1/2").
+ * Riconosce "3", "2 confezioni", "1 barattolo", "500g", "1,5 kg", "1lt",
+ * "0,5 busta", "mezza busta", "1/2 kg", "due confezioni".
+ * Restituisce null per quantità non interpretabili.
  *
  * @param quantity Quantità salvata sull'alimento.
  * @returns Quantità interpretata, oppure null se non conteggiabile/misurabile.
@@ -138,15 +172,42 @@ function parseNumber(value: string): number {
 export function parseQuantity(quantity: string | null | undefined): ParsedQuantity | null {
   if (!quantity) return null;
 
-  // Numero iniziale (anche decimale) seguito da una lettera (o nulla).
-  // "1/2" e "1.2.3" non matchano.
-  const match = quantity.trim().match(/^(\d+(?:[.,]\d+)?)\s*(\p{L}.*)?$/u);
-  if (!match) return null;
+  let rest = quantity.trim();
+  if (rest === "") return null;
 
-  const value = parseNumber(match[1]);
-  if (!Number.isFinite(value)) return null;
+  let value: number | null = null;
 
-  const unit = (match[2] ?? "").trim();
+  // Numero arabo, anche decimale o frazione ("1,5", "1/2").
+  const numeric = rest.match(/^(\d+(?:[.,]\d+)?)(?:\s*\/\s*(\d+))?\s*(\p{L}.*)?$/u);
+  if (numeric) {
+    const numerator = parseNumber(numeric[1]);
+    const denominator = numeric[2] ? Number(numeric[2]) : null;
+    if (!Number.isFinite(numerator) || denominator === 0) return null;
+    value = denominator ? numerator / denominator : numerator;
+    rest = (numeric[3] ?? "").trim();
+  }
+
+  // Parole: "mezza", "un quarto", "tre quarti", "due".
+  if (value === null) {
+    const words = rest.split(/\s+/);
+    const first = normalizeUnit(words[0]);
+
+    if (FRACTION_WORDS[first] !== undefined) {
+      value = FRACTION_WORDS[first];
+      rest = words.slice(1).join(" ");
+    } else if (first === "tre" && normalizeUnit(words[1] ?? "") === "quarti") {
+      value = 0.75;
+      rest = words.slice(2).join(" ");
+    } else if (NUMBER_WORDS[first] !== undefined) {
+      value = NUMBER_WORDS[first];
+      rest = words.slice(1).join(" ");
+    }
+  }
+
+  if (value === null || !Number.isFinite(value) || value < 0) return null;
+
+  const unit = rest.replace(/^di\s+/i, "").trim();
+
   if (unit !== "") {
     const firstWord = normalizeUnit(unit.split(/\s+/)[0]);
     const measure = MEASURE_UNITS[firstWord];
@@ -154,14 +215,13 @@ export function parseQuantity(quantity: string | null | undefined): ParsedQuanti
       return {
         kind: "measure",
         base: measure.base,
-        amount: value * measure.factor,
+        amount: round2(value * measure.factor),
         unit,
       };
     }
   }
 
-  if (!Number.isInteger(value) || value < 0) return null;
-  return { kind: "count", count: Math.trunc(value), unit };
+  return { kind: "count", count: round2(value), unit };
 }
 
 /**
@@ -175,11 +235,13 @@ export function parseAmount(value: string | number | null | undefined): ParsedAm
 
   if (typeof value === "number") {
     if (!Number.isFinite(value) || value <= 0) return null;
-    return { kind: "count", count: Math.trunc(value) };
+    return { kind: "count", count: round2(value) };
   }
 
   const parsed = parseQuantity(value);
   if (!parsed) return null;
+  if (parsed.kind === "count" && parsed.count <= 0) return null;
+  if (parsed.kind === "measure" && parsed.amount <= 0) return null;
   return parsed.kind === "count"
     ? { kind: "count", count: parsed.count }
     : { kind: "measure", base: parsed.base, amount: parsed.amount };
@@ -191,9 +253,11 @@ function agreeUnit(count: number, unit: string): string {
   const parts = unit.split(/\s+/);
   const first = parts[0];
   const normalized = normalizeUnit(first);
+  const singular = count === 1 || (count > 0 && count < 1);
 
-  const agreed =
-    count === 1 ? (SINGULAR_OF[normalized] ?? first) : (PLURAL_OF[normalized] ?? first);
+  const agreed = singular
+    ? (SINGULAR_OF[normalized] ?? first)
+    : (PLURAL_OF[normalized] ?? first);
 
   return [agreed, ...parts.slice(1)].join(" ");
 }
@@ -201,14 +265,14 @@ function agreeUnit(count: number, unit: string): string {
 /**
  * Formatta un conteggio con la sua unità, concordando singolare/plurale.
  *
- * @param count Numero di unità.
+ * @param count Numero di unità (anche frazionario: 0,5).
  * @param unit Unità testuale (es. "confezioni").
- * @returns Quantità pronta da salvare (es. "2", "1 confezione").
+ * @returns Quantità pronta da salvare (es. "2", "1 confezione", "0,5 busta").
  */
 export function formatQuantity(count: number, unit = ""): string {
-  const value = Math.max(0, Math.trunc(count));
+  const value = Math.max(0, round2(count));
   const agreed = agreeUnit(value, unit);
-  return agreed ? `${value} ${agreed}` : String(value);
+  return agreed ? `${formatNumber(value)} ${agreed}` : formatNumber(value);
 }
 
 function formatNumber(value: number): string {
@@ -282,7 +346,7 @@ export function applyConsumption(
       return { status: "unit-mismatch" };
     }
 
-    const remaining = current.count - amount.count;
+    const remaining = round2(current.count - amount.count);
     if (remaining > 0) {
       const quantity = formatQuantity(remaining, current.unit);
       return {
@@ -307,7 +371,7 @@ export function applyConsumption(
     return { status: "unit-mismatch" };
   }
 
-  const remaining = current.amount - amount.amount;
+  const remaining = round2(current.amount - amount.amount);
   if (remaining > 0) {
     return {
       status: "updated",
@@ -329,4 +393,34 @@ export function applyConsumption(
  */
 export function sameUnit(a: string, b: string): boolean {
   return normalizeUnit(a) === normalizeUnit(b);
+}
+
+/**
+ * Firma dell'unità di una quantità: due righe con la stessa firma sono sommabili.
+ *
+ * @param quantity Quantità testuale (es. "500 g", "2 confezioni").
+ * @returns "m:g" | "m:ml" | "c:<unità singolare>" | "none".
+ */
+export function quantitySignature(quantity: string | null | undefined): string {
+  const parsed = parseQuantity(quantity);
+  if (!parsed) return "none";
+  if (parsed.kind === "measure") return `m:${parsed.base}`;
+
+  const normalized = normalizeUnit(parsed.unit);
+  return `c:${SINGULAR_OF[normalized] ?? normalized}`;
+}
+
+/**
+ * Riscrive una quantità in forma canonica ("250g" -> "250 g", "1000 ml" -> "1 l").
+ * Se la quantità non è interpretabile la restituisce com'è, ripulita.
+ *
+ * @param quantity Quantità scritta dall'operatore o dall'LLM.
+ * @returns Quantità canonica da salvare.
+ */
+export function normalizeQuantity(quantity: string): string {
+  const parsed = parseQuantity(quantity);
+  if (!parsed) return quantity.trim();
+  return parsed.kind === "count"
+    ? formatQuantity(parsed.count, parsed.unit)
+    : formatMeasure(parsed.amount, parsed.base);
 }

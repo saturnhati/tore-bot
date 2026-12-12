@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyConsumption, formatMeasure, formatQuantity, parseQuantity } from "./quantity";
+import {
+  applyConsumption,
+  formatMeasure,
+  formatQuantity,
+  parseQuantity,
+  quantitySignature,
+} from "./quantity";
 
 test("parseQuantity riconosce un conteggio", () => {
   assert.deepEqual(parseQuantity("3"), { kind: "count", count: 3, unit: "" });
@@ -54,9 +60,9 @@ test("parseQuantity riconosce i pesi e i volumi", () => {
   });
 });
 
-test("parseQuantity ignora quantità non numeriche o ambigue", () => {
-  assert.equal(parseQuantity("1/2"), null);
-  assert.equal(parseQuantity("mezzo"), null);
+test("parseQuantity ignora quantità vuote e interpreta le ambigue", () => {
+  assert.deepEqual(parseQuantity("1/2"), { kind: "count", count: 0.5, unit: "" });
+  assert.deepEqual(parseQuantity("mezzo"), { kind: "count", count: 0.5, unit: "" });
   assert.equal(parseQuantity(""), null);
   assert.equal(parseQuantity(null), null);
 });
@@ -117,7 +123,7 @@ test("applyConsumption scala i pesi e i volumi", () => {
 test("applyConsumption archivia tutto con 'all'", () => {
   assert.deepEqual(applyConsumption("3", "all"), { status: "removed", consumed: "3" });
   assert.deepEqual(applyConsumption("1 kg", "all"), { status: "removed", consumed: "1 kg" });
-  assert.deepEqual(applyConsumption("mezzo", "all"), { status: "removed", consumed: "1" });
+  assert.deepEqual(applyConsumption("mezzo", "all"), { status: "removed", consumed: "0,5" });
 });
 
 test("applyConsumption gestisce la quantità mancante", () => {
@@ -150,4 +156,61 @@ test("applyConsumption segnala le unità incompatibili", () => {
   assert.deepEqual(applyConsumption("500 ml", { kind: "measure", base: "g", amount: 200 }), {
     status: "unit-mismatch",
   });
+});
+
+test("parseQuantity riconosce le frazioni e i numeri a parole", () => {
+  assert.deepEqual(parseQuantity("0,5 busta"), { kind: "count", count: 0.5, unit: "busta" });
+  assert.deepEqual(parseQuantity("mezza busta"), { kind: "count", count: 0.5, unit: "busta" });
+  assert.deepEqual(parseQuantity("mezzo litro"), {
+    kind: "measure",
+    base: "ml",
+    amount: 500,
+    unit: "litro",
+  });
+  assert.deepEqual(parseQuantity("1/2 kg"), { kind: "measure", base: "g", amount: 500, unit: "kg" });
+  assert.deepEqual(parseQuantity("tre quarti di barattolo"), {
+    kind: "count",
+    count: 0.75,
+    unit: "barattolo",
+  });
+  assert.deepEqual(parseQuantity("due confezioni"), {
+    kind: "count",
+    count: 2,
+    unit: "confezioni",
+  });
+  assert.deepEqual(parseQuantity("una busta"), { kind: "count", count: 1, unit: "busta" });
+});
+
+test("formatQuantity mantiene le frazioni e concorda il plurale", () => {
+  assert.equal(formatQuantity(0.5, "busta"), "0,5 busta");
+  assert.equal(formatQuantity(1, "busta"), "1 busta");
+  assert.equal(formatQuantity(1.25, "busta"), "1,25 buste");
+  assert.equal(formatQuantity(2, "busta"), "2 buste");
+  assert.equal(formatQuantity(0.5, ""), "0,5");
+});
+
+test("applyConsumption scala le frazioni senza perdere il resto", () => {
+  assert.deepEqual(applyConsumption("1 busta", { kind: "count", count: 0.5 }), {
+    status: "updated",
+    consumed: "0,5 busta",
+    remaining: "0,5 busta",
+    quantity: "0,5 busta",
+  });
+  assert.equal(applyConsumption("0,5 busta", { kind: "count", count: 0.5 }).status, "removed");
+  assert.deepEqual(applyConsumption("8 porzioni", { kind: "count", count: 2 }), {
+    status: "updated",
+    consumed: "2 porzioni",
+    remaining: "6 porzioni",
+    quantity: "6 porzioni",
+  });
+});
+
+test("quantitySignature distingue misure, conteggi e unità", () => {
+  assert.equal(quantitySignature("500 g"), "m:g");
+  assert.equal(quantitySignature("1 kg"), "m:g");
+  assert.equal(quantitySignature("2 confezioni"), "c:confezione");
+  assert.equal(quantitySignature("1 confezione"), "c:confezione");
+  assert.equal(quantitySignature("1 vaschetta"), "c:vaschetta");
+  assert.equal(quantitySignature(null), "none");
+  assert.equal(quantitySignature("mezzo"), "c:");
 });

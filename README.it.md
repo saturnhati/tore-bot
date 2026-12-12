@@ -108,6 +108,7 @@ Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completi
 | `/apri <nome>` | Segna una confezione come aperta | `/apri pesto` |
 | `/finisci <nome>` | Registra il consumo di un'unità (a zero archivia; per i pesi chiede quanto) | `/finisci latte` |
 | `/elimina <nome>` | Rimuovi un alimento | `/elimina pesto` |
+| `/svuota [zona]` | Svuota tutto l'inventario o una sola zona (chiede conferma) | `/svuota frigo` |
 | `/aiuto` | Mostra la lista comandi | `/aiuto` |
 
 **Linguaggio naturale** (l'LLM capisce e agisce):
@@ -120,6 +121,15 @@ Con OpenCode Go puoi cambiare modello tra quelli compatibili con `/chat/completi
 - "cosa cucino stasera? veloce e proteico"
 - "cosa ho in casa?"
 - "sono allergico alle noci"  *(nota permanente, rispettata nelle ricette)*
+- "sposta il pesto in frigo"  *(spostamento esplicito, non è un'apertura)*
+- "la margarina sono 250 grammi"  *(corregge la quantità, non crea un doppione)*
+- "ho comprato il prosciutto, scade il 19/12/2026"  *(registra anche la scadenza)*
+
+**Quantità e correzioni**: le quantità sono confrontabili (pesi con pesi, conteggi con la stessa unità) e i plurali sono riconosciuti ("uova" aggiorna "uovo"). Se specifichi una quantità diversa in un secondo momento, il bot la usa come correzione (`op: "set"`) invece di sommare o duplicare; "1 confezione" seguito da "250g" diventa "250 g". Frazioni come "mezza busta" o "0,5 l" sono supportate.
+
+**Zone**: se nomini la zona ("in frigo", "in dispensa") vince la tua indicazione; altrimenti il bot usa una tabella deterministica (bevande come Coca-Cola e Red Bull in frigo, surgelati nel freezer, pasta e scatolame in dispensa) e lascia al contesto i prodotti ambigui. Una confezione aperta che va in frigo (pesto, sughi, confetture, maionese, latte) viene spostata automaticamente al momento dell'apertura.
+
+**Scadenze**: la data stampata sulla confezione la registra solo se la scrivi. Se non la scrivi, il bot usa durate tipiche dopo l'apertura (pesto ~5 giorni, confettura ~21, latte ~4) e le mostra come stima. Nessuna data inventata.
 
 **Riferimenti liberi**: non serve scrivere il nome esatto. "butta il pesto", "ho finito le zucchine", "apri il latte" funzionano anche con plurali/singolari, accenti e piccoli refusi ("zuccine" → "Zucchine"), e l'LLM vede l'inventario per capire riferimenti vaghi. Se più alimenti corrispondono, il bot mostra i candidati con pulsanti e non tocca nulla finché non scegli.
 
