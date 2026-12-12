@@ -54,8 +54,38 @@ export interface IntentHistoryEntry {
 
 const SESSION_ID = process.env.OPENCODE_SESSION?.trim() || crypto.randomUUID();
 
+/** Errore LLM con l'informazione se ha senso riprovare. */
+export class LlmError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "LlmError";
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const RETRYABLE_STATUS = new Set([408, 409, 425, 429]);
+
+/**
+ * Decide se un errore HTTP dell'LLM va ritentato.
+ * Il 429 (rate limit) è il caso che faceva perdere i messaggi in chat.
+ */
+export function shouldRetry(status: number): boolean {
+  return RETRYABLE_STATUS.has(status) || status >= 500;
+}
+
+function retryDelay(attempt: number, retryAfter: string | null): number {
+  const seconds = retryAfter ? Number(retryAfter) : Number.NaN;
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(seconds * 1000, 20_000);
+  }
+  return Math.min(1000 * 2 ** (attempt - 1), 8000) + Math.floor(Math.random() * 250);
 }
 
 function responseText(message: ChatResponseMessage | undefined, fallbackReasoning: boolean): string {
@@ -78,7 +108,7 @@ async function chat(
   fallbackReasoning = false,
   temperature = 0.3,
 ): Promise<string> {
-  const maxAttempts = 3;
+  const maxAttempts = 4;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let res: Response;
@@ -99,31 +129,46 @@ async function chat(
       });
     } catch (err) {
       if (attempt === maxAttempts) {
-        throw new Error(`Errore di rete verso l'LLM: ${(err as Error).message}`);
+        throw new LlmError(`Errore di rete verso l'LLM: ${(err as Error).message}`, null, true);
       }
       log(`LLM: errore di rete — nuovo tentativo ${attempt + 1}/${maxAttempts}`);
-      await sleep(attempt * 1000);
+      await sleep(retryDelay(attempt, null));
       continue;
     }
 
     if (res.ok) {
       const data = (await res.json()) as { choices?: { message?: ChatResponseMessage }[] };
       const text = responseText(data.choices?.[0]?.message, fallbackReasoning);
-      if (!text) throw new Error("Risposta LLM vuota.");
-      return text;
+      if (text) return text;
+
+      // Risposta vuota: spesso è un hiccup transitorio del provider.
+      if (attempt === maxAttempts) {
+        throw new LlmError("Risposta LLM vuota.", res.status, true);
+      }
+      log(`LLM: risposta vuota — nuovo tentativo ${attempt + 1}/${maxAttempts}`);
+      await sleep(retryDelay(attempt, null));
+      continue;
     }
 
     const body = await res.text();
     const message = `Errore LLM (${res.status}): ${body.slice(0, 500)}`;
-    const isClientError = res.status >= 400 && res.status < 500;
-    if (isClientError || attempt === maxAttempts) {
-      throw new Error(message);
+    // 429 = troppe richieste: è il caso che faceva perdere i messaggi in chat.
+    const retryable = shouldRetry(res.status);
+
+    if (!retryable) {
+      throw new LlmError(message, res.status, false);
     }
-    log(`LLM: ${message} — nuovo tentativo ${attempt + 1}/${maxAttempts}`);
-    await sleep(attempt * 1000);
+
+    if (attempt === maxAttempts) {
+      throw new LlmError(message, res.status, true);
+    }
+
+    const delay = retryDelay(attempt, res.headers.get("retry-after"));
+    log(`LLM: ${message} — nuovo tentativo ${attempt + 1}/${maxAttempts} tra ${delay}ms`);
+    await sleep(delay);
   }
 
-  throw new Error("Errore LLM sconosciuto");
+  throw new LlmError("Errore LLM sconosciuto", null, true);
 }
 
 function extractJson(text: string): unknown {
@@ -189,9 +234,12 @@ export async function parseIntent(
         quantity: typeof i.quantity === "string" ? i.quantity : null,
         amount: asAmountString(i.amount),
         location: typeof i.location === "string" ? i.location : null,
+        location_explicit: i.location_explicit === true,
         shelf_days_after_open:
           typeof i.shelf_days_after_open === "number" ? i.shelf_days_after_open : null,
         opened_days_ago: typeof i.opened_days_ago === "number" ? i.opened_days_ago : null,
+        expires_at: asAmountString(i.expires_at),
+        op: i.op === "set" ? ("set" as const) : ("add" as const),
       }))
     : [];
   const query = typeof obj.query === "string" ? obj.query : text;
